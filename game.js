@@ -1148,19 +1148,44 @@ function drawFig3D(P, wx, wy, color, r, isBatter) {
   // shadow
   ctx.fillStyle = 'rgba(0,0,0,.3)';
   ctx.beginPath(); ctx.ellipse(base.x, base.y, Math.max(0.5, r * base.s * 1.4), Math.max(0.5, r * base.s * 0.5), 0, 0, Math.PI * 2); ctx.fill();
-  // body
+  // legs
+  const legSpread = r * base.s * 0.5;
+  ctx.strokeStyle = '#1b2a3d'; ctx.lineWidth = Math.max(1.5, r * base.s * 0.45); ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(base.x - legSpread, base.y); ctx.lineTo(base.x - legSpread * 0.4, base.y - (base.y - head.y) * 0.45); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(base.x + legSpread, base.y); ctx.lineTo(base.x + legSpread * 0.4, base.y - (base.y - head.y) * 0.45); ctx.stroke();
+  // torso (jersey)
   ctx.fillStyle = color;
-  const bodyH = Math.max(1, (base.y - head.y) / 2.2);
-  ctx.beginPath(); ctx.ellipse(base.x, (base.y + head.y) / 2, Math.max(0.5, r * base.s), bodyH, 0, 0, Math.PI * 2); ctx.fill();
+  const torsoTop = head.y + (base.y - head.y) * 0.28;
+  const torsoBot = base.y - (base.y - head.y) * 0.42;
+  ctx.beginPath();
+  ctx.moveTo(base.x - r * base.s * 0.85, torsoBot);
+  ctx.lineTo(base.x - r * base.s * 0.6, torsoTop);
+  ctx.lineTo(base.x + r * base.s * 0.6, torsoTop);
+  ctx.lineTo(base.x + r * base.s * 0.85, torsoBot);
+  ctx.closePath(); ctx.fill();
+  // arms
+  ctx.strokeStyle = color; ctx.lineWidth = Math.max(1.5, r * base.s * 0.4);
+  const shoulderY = torsoTop + (torsoBot - torsoTop) * 0.15;
+  ctx.beginPath(); ctx.moveTo(base.x - r * base.s * 0.6, shoulderY); ctx.lineTo(base.x - r * base.s * 1.15, shoulderY + (torsoBot - torsoTop) * 0.55); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(base.x + r * base.s * 0.6, shoulderY); ctx.lineTo(base.x + r * base.s * 1.15, shoulderY + (torsoBot - torsoTop) * 0.55); ctx.stroke();
   // head
   ctx.fillStyle = '#e8c9a0';
   ctx.beginPath(); ctx.arc(head.x, head.y, Math.max(0.5, r * head.s * 0.55), 0, Math.PI * 2); ctx.fill();
+  // helmet/hair cap
+  ctx.fillStyle = isBatter ? '#1b2a3d' : color;
+  ctx.beginPath(); ctx.arc(head.x, head.y - r * head.s * 0.12, Math.max(0.5, r * head.s * 0.55), Math.PI, Math.PI * 2); ctx.fill();
   if (isBatter) {
-    // bat
-    const b1 = P(wx + 8, wy + 6, 8), b2 = P(wx + 14, wy - 10, 26);
+    // bat — angled down behind the off side
+    const b1 = P(wx + 8, wy + 6, 10), b2 = P(wx + 16, wy - 8, 30);
     if (b1 && b2) {
       ctx.strokeStyle = '#e8d9b0'; ctx.lineWidth = Math.max(2, 4 * b1.s); ctx.lineCap = 'round';
       ctx.beginPath(); ctx.moveTo(b1.x, b1.y); ctx.lineTo(b2.x, b2.y); ctx.stroke();
+      // blade
+      const b3 = P(wx + 20, wy - 14, 34);
+      if (b3) {
+        ctx.strokeStyle = '#f3e9d2'; ctx.lineWidth = Math.max(3, 6 * b1.s);
+        ctx.beginPath(); ctx.moveTo(b2.x, b2.y); ctx.lineTo(b3.x, b3.y); ctx.stroke();
+      }
     }
   }
 }
