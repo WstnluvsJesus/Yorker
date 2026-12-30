@@ -329,10 +329,28 @@ const FIELDER_SPOTS = [
   [250, 150, 'point'], [710, 150, 'cover'], [150, 330, 'deep cover'], [810, 330, 'deep point'],
   [330, 470, 'long off'], [630, 470, 'long on'], [480, 170, 'mid-off'], [200, 210, 'square'], [760, 210, 'midwicket'],
 ];
+// fixed actors around the stumps (world coords relative to the pitch centre line)
+const END_STRIKER = { x: 0, y: 486 };
+const END_BOWLER = { x: 20, y: 148 };
+const KEEPER_POS = { x: 6, y: 520 };
+const SLIP_POS = { x: 42, y: 530 };
+const UMPIRE_POS = { x: 30, y: 92 };
 function makeFielders() {
   return FIELDER_SPOTS.map(([x, y, nm]) => ({ x, y, hx: x, hy: y, tx: x, ty: y, nm }));
 }
 function yOfT(t) { return 110 + t * (STUMP_BAT_Y - 110); }
+const RELEASE_Z = 52; // world px above ground at the bowler's hand (~2.7m)
+// height of the ball above the ground during the delivery, p = 0..1.15 across the whole flight
+function deliveryHeight(d, p) {
+  if (!d) return 0;
+  if (p <= 0.55) {
+    const u = clamp(p / 0.55, 0, 1);
+    return RELEASE_Z * (1 - Math.pow(u, 1.35));
+  }
+  const u = clamp((p - 0.55) / 0.45, 0, 1.25);
+  const b = d.bounce || 0;
+  return b * Math.sin(Math.min(1, u) * Math.PI * 0.62) + (u > 1 ? -(u - 1) * 12 : 0);
+}
 function lenClass(t) {
   if (t >= 1.04) return 'bouncer';
   if (t >= 0.86) return 'yorker';
@@ -375,11 +393,21 @@ function makeDelivery(type, t, lineOff, loose) {
   const py = yOfT(clamp(t, 0.3, 1.1));
   const endX = px + drift;
   const hitsStumps = Math.abs(endX - PITCH_X) < 20 && t >= 0.5 && t <= 1.0;
+  // rebound height after pitching depends on length (in world px; 19px ≈ 1m)
+  const lc = loose && t > 1.0 ? 'fulltoss' : lenClass(t);
+  let bounce = 26;
+  if (lc === 'bouncer') bounce = 66;
+  else if (lc === 'short') bounce = 46;
+  else if (lc === 'good') bounce = 30;
+  else if (lc === 'full') bounce = 16;
+  else if (lc === 'yorker') bounce = 9;
+  else if (lc === 'fulltoss') bounce = 0;
   return {
     type, speedKph, tFlight, t: clamp(t, 0.3, 1.1), loose,
-    lineOff, drift, px, py, endX,
-    lengthClass: loose && t > 1.0 ? 'fulltoss' : lenClass(t),
+    lineOff, drift, px, py, endX, bounce,
+    lengthClass: lc,
     hitsStumps,
+    wide: Math.abs(endX - PITCH_X) > 62,
   };
 }
 
@@ -412,6 +440,18 @@ function shotAngle(shot) {
     case 'uppercut': return rand(-120, -95);
   }
   return 0;
+}
+// distance from the batter to the boundary rope along a unit direction (dirX, dirY) in screen space
+function boundaryAlong(dirX, dirY) {
+  // start at batter (480, 470); ellipse centre (480,300), radii (452, 278)
+  let lo = 0, hi = 900;
+  for (let i = 0; i < 18; i++) {
+    const mid = (lo + hi) / 2;
+    const x = PITCH_X + dirX * mid, y = (BAT_Y - 8) + dirY * mid;
+    const ox = (x - 480) / 452, oy = (y - 300) / 278;
+    if (ox * ox + oy * oy < 1) lo = mid; else hi = mid;
+  }
+  return lo;
 }
 function resolveBall(shot, errMs, del, batSkill, isHuman, form) {
   const T = TIMING[S.difficulty];
@@ -571,6 +611,27 @@ function resolveAtPlane(now) {
 }
 function applyOutcome(out, now) {
   const inn = G.innings;
+  // WIDE: ball sprayed wide, batter didn't hit it — 1 run, ball not counted
+  if (G.del && G.del.wide && out.kind === 'dot') {
+    inn.runs += 1;
+    const wb = inn.bowlerStats[inn.bowler.name];
+    wb.runs += 1;
+    inn.recent.push('wd');
+    if (inn.recent.length > 6) inn.recent.shift();
+    pushComm('WIDE! Way outside the reach — one run to the total.');
+    showBanner('WIDE +1', '');
+    sfx.dot();
+    G.ballAnim = {
+      kind: 'wide', x0: PITCH_X, y0: BAT_Y - 8,
+      x1: PITCH_X + (G.del.lineOff > 0 ? 90 : -90), y1: KEEPER_POS.y + 34,
+      fly: false, t0: now, dur: 650, spin: 0,
+    };
+    updateHUD();
+    if (inn.target && inn.runs >= inn.target) { G.inningsOver = true; G.endKind = 'chased'; }
+    G.phase = 'result';
+    G.deadline = now + 1250;
+    return;
+  }
   inn.legal++;
   const bs = inn.bowlerStats[inn.bowler.name];
   bs.balls++;
@@ -654,26 +715,67 @@ function applyOutcome(out, now) {
   if (inn.recent.length > 6) inn.recent.shift();
   pushComm(out.text);
 
-  // ball animation
+  // ball animation: end the ball at the fielder nearest to the shot direction (or rope/stands)
   const ang = (shotAngle(G.lastShot || (inn.humanBats ? G.shot : G.aiShot)) ) * Math.PI / 180;
-  let dist = 60, fly = false;
-  if (out.kind === 'four') dist = 460;
-  else if (out.kind === 'six') { dist = 520; fly = true; }
-  else if (out.kind === 'runs') dist = 60 + out.runs * 55;
-  else if (out.kind === 'wicket') dist = 0;
+  let dist = 60, fly = false, endPt = null;
+  const dirX = Math.sin(ang), dirY = -Math.cos(ang);
+  if (out.kind === 'four') {
+    dist = 500;
+    // stop at the rope along this direction
+    dist = boundaryAlong(dirX, dirY);
+  } else if (out.kind === 'six') {
+    dist = boundaryAlong(dirX, dirY) + 140; fly = true;
+  } else if (out.kind === 'runs') {
+    dist = 90 + out.runs * 95;
+    // find the fielder closest to the line of the shot and finish the ball at him
+    let best = null, bd = 1e9;
+    G.fielders.forEach(f => {
+      const fx = f.x - PITCH_X, fy = f.y - 8;
+      const along = fx * dirX + fy * dirY;
+      const perp = Math.abs(fx * -dirY + fy * dirX);
+      const score = perp + Math.abs(along - dist) * 0.35;
+      if (score < bd) { bd = score; best = f; }
+    });
+    if (best) {
+      dist = Math.max(60, (best.x - PITCH_X) * dirX + (best.y - 8) * dirY);
+      endPt = { x: best.x, y: best.y };
+      best.tx = best.x; best.ty = best.y;
+    }
+  } else if (out.kind === 'wicket' || out.kind === 'drop' || out.kind === 'survived') {
+    dist = 0;
+  }
+  if (out.kind === 'wicket') {
+    // caught behind / in the field: fly the ball to the fielder for that dismissal
+    if (out.catchable) {
+      let best = null, bd = 1e9;
+      const wantFar = !/behind|keeper|slip/i.test(out.text);
+      G.fielders.forEach(f => { const d = (f.x - PITCH_X) ** 2 + (f.y - 200) ** 2; if (d < bd) { bd = d; best = f; } });
+      if (best && !/behind|keeper|slip/i.test(out.text)) endPt = { x: best.x, y: best.y };
+      else endPt = { x: KEEPER_POS.x - PITCH_X, y: KEEPER_POS.y + 8 }; // behind the stumps
+    } else {
+      endPt = { x: 0, y: STUMP_BAT_Y + 4 }; // bowled — the ball hits the stumps
+    }
+  }
+  const rawX = PITCH_X + dirX * dist, rawY = (BAT_Y - 8) + dirY * dist;
+  // clamp to the oval so the ball doesn't sail off the field on fours
+  let ex = endPt ? PITCH_X + endPt.x : rawX, ey = endPt ? endPt.y : rawY;
+  if (!endPt) {
+    const ox = (ex - 480) / 452, oy = (ey - 300) / 278;
+    const r2 = ox * ox + oy * oy;
+    if (r2 > 1 && !fly) { const k = 1 / Math.sqrt(r2); ex = 480 + (ex - 480) * k; ey = 300 + (ey - 300) * k; }
+  }
   G.ballAnim = {
     kind: out.kind,
     x0: PITCH_X, y0: BAT_Y - 8,
-    x1: PITCH_X + Math.sin(ang) * dist,
-    y1: BAT_Y - 8 - Math.cos(ang) * dist,
-    fly, t0: now, dur: out.kind === 'six' ? 900 : out.kind === 'four' ? 700 : 550,
+    x1: ex, y1: ey,
+    fly, t0: now, dur: out.kind === 'six' ? 1000 : out.kind === 'four' ? 900 : out.kind === 'wicket' ? 620 : 800,
     spin: rand(-6, 6),
   };
   // fielder chases for 1-3
   if (out.kind === 'runs' && out.runs > 0) {
     let best = null, bd = 1e9;
-    G.fielders.forEach(f => { const d = (f.x - G.ballAnim.x1) ** 2 + (f.y - G.ballAnim.y1) ** 2; if (d < bd) { bd = d; best = f; } });
-    if (best) { best.tx = G.ballAnim.x1; best.ty = G.ballAnim.y1; }
+    G.fielders.forEach(f => { const d = (f.x - ex) ** 2 + (f.y - ey) ** 2; if (d < bd) { bd = d; best = f; } });
+    if (best) { best.tx = ex; best.ty = ey; }
   }
 
   // strike rotation
@@ -864,6 +966,8 @@ function updateHUD() {
   }
 }
 function pushComm(text) {
+  // don't repeat the same line twice in a row
+  if (G.recentComm.length && G.recentComm[G.recentComm.length - 1] === text) return;
   G.recentComm.push(text);
   if (G.recentComm.length > 3) G.recentComm.shift();
   $('#commentary').textContent = G.recentComm.join('  •  ');
@@ -964,10 +1068,18 @@ function tick(now) {
   if (!G || G.paused) return;
   // banner timeout
   if (G.bannerUntil && now > G.bannerUntil) { $('#banner').classList.add('hidden'); G.bannerUntil = 0; }
-  // fielders drift home / chase
+  // fielders drift home / chase the ball
   G.fielders.forEach(f => {
     const dx = f.tx - f.x, dy = f.ty - f.y;
-    f.x += dx * 0.06; f.y += dy * 0.06;
+    const d = Math.hypot(dx, dy);
+    const speed = G.phase === 'result' || G.phase === 'flight' ? 0.16 : 0.07;
+    if (d > 0.5) { f.x += dx * speed; f.y += dy * speed; }
+    // ease back to fielding position once the ball is dead
+    if (G.phase === 'idle' || G.phase === 'runup') {
+      const hx = f.hx - f.x, hy = f.hy - f.y;
+      const hd = Math.hypot(hx, hy);
+      if (hd > 1) { f.x += hx * 0.045; f.y += hy * 0.045; }
+    }
   });
   switch (G.phase) {
     case 'idle':
@@ -1026,13 +1138,14 @@ window.addEventListener('resize', fitCanvas);
    (116 bowler end → 486 striker end), z = height above ground. The camera hovers
    behind the bowler's end and slowly swings out to the sideline, TV-style.        */
 function camPos() {
-  const t = (performance.now() / 1000) * 0.02;
-  // the camera always sits behind the side the human controls:
+  const t = (performance.now() / 1000);
+  // the camera sits behind the side the human controls:
   // batting -> behind the striker's end (you see your batter up close, bowler far away)
   // bowling -> behind the bowler's end (your bowler runs in toward you, batter far away)
   const humanBat = G && G.innings && G.innings.humanBats;
   const base = humanBat ? Math.PI / 2 : -Math.PI / 2;
-  const az = base + Math.sin(t) * 0.42;
+  // gentle TV drift, a few degrees, slow — steady like a broadcast camera
+  const az = base + Math.sin(t * 0.25) * 0.09;
   const R = 500;
   const cx = Math.cos(az) * R;
   const cy = 300 + Math.sin(az) * R;
@@ -1139,11 +1252,13 @@ function drawCrowd3D(now, P) {
     if (!started) { ctx.moveTo(p.x, p.y); started = true; } else ctx.lineTo(p.x, p.y);
   }
   ctx.stroke();
-  // crowd dots with tiny bobbing motion
+  // crowd dots with tiny bobbing motion; the stand erupts on boundaries
   const t = now * 0.004;
+  const excite = (G && G.ballAnim && G.phase === 'result' && (G.ballAnim.kind === 'six' || G.ballAnim.kind === 'four'))
+    ? clamp(1 - (now - G.ballAnim.t0) / 1800, 0, 1) : 0;
   st.crowd.forEach((c, i) => {
-    const bob = Math.sin(t + i) * 1.5;
-    const p = P(c.x, c.y, c.z + bob);
+    const bob = Math.sin(t * (1 + excite * 2.2) + i) * (1.5 + excite * 4);
+    const p = P(c.x, c.y, c.z + bob + excite * Math.abs(Math.sin(i * 1.7 + t * 3)) * 6);
     if (!p) return;
     const r = Math.max(1.1, 3.2 * p.s);
     ctx.fillStyle = c.c;
@@ -1246,10 +1361,13 @@ function drawFig3D(P, wx, wy, color, r, isBatter, opts) {
   // shadow
   ctx.fillStyle = 'rgba(0,0,0,.32)';
   ctx.beginPath(); ctx.ellipse(bx, by, Math.max(1, 11 * u), Math.max(0.5, 4.5 * u), 0, 0, Math.PI * 2); ctx.fill();
+  // crouch factor (keeper/slip): squash the whole upper body down a bit
+  const crouch = opts.crouch ? 0.72 : 1;
+  const cy = (v) => by - (by - v) * crouch;
   // stride offset for legs while running
   const stride = run ? Math.sin(ph) * 6 : 0;
   // --- legs (skin + socks + shoes) ---
-  const hipY = by - 16 * u;
+  const hipY = cy(by - 16 * u);
   const legs = [[-4.5, -stride], [4.5, stride]];
   legs.forEach(([lx, st]) => {
     const footX = bx + (lx + st * 0.6) * u, footY = by + Math.min(0, -Math.abs(st) * 0.25) * u * 0.4;
@@ -1268,7 +1386,7 @@ function drawFig3D(P, wx, wy, color, r, isBatter, opts) {
   const shortTop = hipY - 5 * u;
   roundRectPath(bx - 8.5 * u, shortTop, 17 * u, 9 * u, 3 * u); ctx.fill();
   // --- torso (jersey) ---
-  const shY = by - 33 * u;
+  const shY = cy(by - 33 * u);
   ctx.fillStyle = kit;
   ctx.beginPath();
   ctx.moveTo(bx - 9.5 * u, shortTop + 1 * u);
@@ -1284,16 +1402,16 @@ function drawFig3D(P, wx, wy, color, r, isBatter, opts) {
   ctx.strokeStyle = kit; ctx.lineWidth = Math.max(1.6, 4.4 * u); ctx.lineCap = 'round';
   if (isBatter) {
     // both hands on the bat
-    const handY = by - 24 * u;
+    const handY = cy(by - 24 * u);
     ctx.beginPath(); ctx.moveTo(bx - 8 * u, shY + 6 * u); ctx.lineTo(bx - 2.5 * u, handY); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(bx + 8 * u, shY + 6 * u); ctx.lineTo(bx + 2.5 * u, handY); ctx.stroke();
   } else {
-    ctx.beginPath(); ctx.moveTo(bx - 8.5 * u, shY + 6 * u); ctx.lineTo(bx - 12.5 * u - armSwing * u, shY + 16 * u); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(bx + 8.5 * u, shY + 6 * u); ctx.lineTo(bx + 12.5 * u + armSwing * u, shY + 16 * u); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(bx - 8.5 * u, shY + 6 * u); ctx.lineTo(bx - 12.5 * u - armSwing * u, cy(shY + 16 * u)); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(bx + 8.5 * u, shY + 6 * u); ctx.lineTo(bx + 12.5 * u + armSwing * u, cy(shY + 16 * u)); ctx.stroke();
   }
   // --- head ---
   const headR = 8.2 * u;
-  const headX = bx, headY = by - 43 * u;
+  const headX = bx, headY = cy(by - 43 * u);
   ctx.fillStyle = skin;
   ctx.beginPath(); ctx.arc(headX, headY, headR, 0, Math.PI * 2); ctx.fill();
   // helmet / cap (team colour for fielders, dark navy for batter)
@@ -1309,7 +1427,7 @@ function drawFig3D(P, wx, wy, color, r, isBatter, opts) {
   ctx.beginPath(); ctx.arc(headX + headR * 0.32, headY + headR * 0.12, Math.max(0.6, headR * 0.09), 0, Math.PI * 2); ctx.fill();
   // --- bat (batter only) ---
   if (isBatter) {
-    const handX = bx + 2.5 * u, handY = by - 24 * u;
+    const handX = bx + 2.5 * u, handY = cy(by - 24 * u);
     // swing rotates the bat from raised behind to through the line
     const ang = -2.25 + swing * 2.5 + (opts.idle ? Math.sin(ph) * 0.05 : 0);
     const L = 17 * u;
@@ -1345,21 +1463,29 @@ function drawScene3DBall(now, scene) {
   if (G.phase === 'flight') {
     const bp = ballPos(now);
     if (bp) {
-      const height = bp.phase === 'b' ? Math.sin(bp.u * Math.PI) * 16 : 6;
-      const p = P(bp.x - PITCH_X, bp.y, height);
-      if (p) {
+      const p = clamp((now - G.releaseTime) / (G.hitTime - G.releaseTime), 0, 1.15);
+      const height = deliveryHeight(G.del, p);
+      const w = P(bp.x - PITCH_X, bp.y, height);
+      if (w) {
         // pitch mark
-        if (bp.phase === 'b' && bp.u < 0.5) {
+        if (bp.phase === 'b' && bp.u < 0.5 && G.del) {
           const m = P(G.del.px - PITCH_X, G.del.py, 0);
           if (m) {
             ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.lineWidth = 2;
             ctx.beginPath(); ctx.arc(m.x, m.y, Math.max(2, 6 * m.s), 0, Math.PI * 2); ctx.stroke();
           }
         }
+        // ground shadow directly below the ball
+        const sh = P(bp.x - PITCH_X, bp.y, 0);
+        if (sh) {
+          const k = clamp(1 - height / 140, 0.25, 1);
+          ctx.fillStyle = 'rgba(0,0,0,' + (0.3 * k) + ')';
+          ctx.beginPath(); ctx.ellipse(sh.x, sh.y, Math.max(1, 4 * sh.s * k), Math.max(0.6, 2 * sh.s * k), 0, 0, Math.PI * 2); ctx.fill();
+        }
         ctx.fillStyle = '#fff';
-        ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(2, 5 * p.s), 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(w.x, w.y, Math.max(2, 5 * w.s), 0, Math.PI * 2); ctx.fill();
         ctx.strokeStyle = '#d33'; ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(1.2, 3 * p.s), 0.4, 2.4); ctx.stroke();
+        ctx.beginPath(); ctx.arc(w.x, w.y, Math.max(1.2, 3 * w.s), 0.4, 2.4); ctx.stroke();
       }
     }
   }
@@ -1369,19 +1495,32 @@ function drawScene3DBall(now, scene) {
     const u = clamp((now - a.t0) / a.dur, 0, 1);
     const x = a.x0 + (a.x1 - a.x0) * u;
     const y = a.y0 + (a.y1 - a.y0) * u;
-    const h = Math.sin(u * Math.PI) * (a.fly ? 130 : a.kind === 'four' ? 10 : 40);
+    // height profile: sixes sail high and drop, fours skid along the turf, catches loft
+    let h;
+    if (a.fly) h = Math.sin(u * Math.PI) * 150 + u * 60;
+    else if (a.kind === 'four') h = 6 + Math.sin(u * Math.PI) * 8;
+    else if (a.kind === 'wicket' && a.x1 !== a.x0) h = Math.sin(u * Math.PI) * 85;
+    else if (a.kind === 'runs') h = Math.sin(Math.min(1, u * 1.4) * Math.PI) * 26;
+    else if (a.kind === 'wicket') h = 10;
+    else h = 8;
     if (u >= 1) a.gone = a.fly;
     if (!a.gone) {
-      const p = P(x - PITCH_X, y, h);
-      if (p) {
-        ctx.fillStyle = '#fff';
-        ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(2, 5 * p.s), 0, Math.PI * 2); ctx.fill();
+      const w = P(x - PITCH_X, y, h);
+      const sh = P(x - PITCH_X, y, 0);
+      if (sh) {
+        const k = clamp(1 - h / 160, 0.25, 1);
+        ctx.fillStyle = 'rgba(0,0,0,' + (0.28 * k) + ')';
+        ctx.beginPath(); ctx.ellipse(sh.x, sh.y, Math.max(1, 4 * sh.s * k), Math.max(0.6, 2 * sh.s * k), 0, 0, Math.PI * 2); ctx.fill();
       }
-    } else if (u < 1.2) {
-      const p = P(a.x1 - PITCH_X, a.y1, 60);
-      if (p) {
-        ctx.fillStyle = 'rgba(255,255,255,' + (1 - (u - 1) / 0.2) * 0.6 + ')';
-        ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2); ctx.fill();
+      if (w) {
+        ctx.fillStyle = '#fff';
+        ctx.beginPath(); ctx.arc(w.x, w.y, Math.max(2, 5 * w.s), 0, Math.PI * 2); ctx.fill();
+      }
+    } else if (u < 1.15) {
+      const w = P(a.x1 - PITCH_X, a.y1, 80);
+      if (w) {
+        ctx.fillStyle = 'rgba(255,255,255,' + (1 - (u - 1) / 0.15) * 0.6 + ')';
+        ctx.beginPath(); ctx.arc(w.x, w.y, 4, 0, Math.PI * 2); ctx.fill();
       }
     }
   }
@@ -1391,14 +1530,17 @@ function drawScene3DPlayers(scene, now) {
   const inn = G.innings;
   const batColor = inn.bat.kit || inn.bat.color;
   const bowlColor = inn.bowl.kit || inn.bowl.color;
+  const keeperColor = bowlColor;
   const depthOf = (wx, wy) => worldToCam(wx, wy, 0, cam).z;
   const items = [];
   // bowler: runs in during runup, gentle idle bob otherwise
   const running = G.phase === 'runup' || (G.phase === 'flight' && now - G.releaseTime < 260);
   const runPhase = running ? (now * 0.02) : (now * 0.004);
   items.push({ d: depthOf(0, G.bowlerY), fn: () => drawFig3D(P, 0, G.bowlerY, bowlColor, 9, false, { running, phase: runPhase }) });
-  // non-striker
-  items.push({ d: depthOf(26, 150), fn: () => drawFig3D(P, 26, 150, batColor, 7, false, { phase: now * 0.004 }) });
+  // non-striker (walks down the pitch slightly during the ball, sprints on a run)
+  const nsRun = G.phase === 'result' && G.ballAnim && G.ballAnim.kind === 'runs';
+  const nsOff = nsRun ? Math.min(30, (now - G.ballAnim.t0) * 0.03) : 0;
+  items.push({ d: depthOf(22, 160 - nsOff), fn: () => drawFig3D(P, 22, 160 - nsOff, batColor, 7, false, { phase: nsRun ? now * 0.02 : now * 0.004, running: nsRun }) });
   // striker: swings the bat during the result phase (or while ball is in flight after a swing)
   let swing = 0, swinging = false;
   if (G.phase === 'result' && G.ballAnim) {
@@ -1408,12 +1550,46 @@ function drawScene3DPlayers(scene, now) {
     const t = (now - (G.hitTime - 140)) / 260;
     swing = clamp(t, 0, 1); swinging = true;
   }
-  items.push({ d: depthOf(0, BAT_Y), fn: () => drawFig3D(P, 0, BAT_Y, batColor, 8, true, { swing, phase: now * 0.004, idle: !swinging }) });
-  G.fielders.forEach(f => items.push({ d: depthOf(f.x - PITCH_X, f.y), fn: () => drawFig3D(P, f.x - PITCH_X, f.y, bowlColor, 5.5, false, { phase: now * 0.003 + f.x }) }));
+  // striker leaves the crease when a run is taken
+  const stRun = G.phase === 'result' && G.ballAnim && G.ballAnim.kind === 'runs';
+  const stOff = stRun ? Math.min(46, (now - G.ballAnim.t0) * 0.05) : 0;
+  items.push({ d: depthOf(0, BAT_Y - stOff), fn: () => drawFig3D(P, 0, BAT_Y - stOff, batColor, 8, true, { swing, phase: stRun ? now * 0.02 : now * 0.004, running: stRun, idle: !swinging && !stRun }) });
+  // keeper, slip, umpire
+  items.push({ d: depthOf(KEEPER_POS.x, KEEPER_POS.y), fn: () => drawFig3D(P, KEEPER_POS.x, KEEPER_POS.y, keeperColor, 7, false, { phase: now * 0.004, crouch: true }) });
+  items.push({ d: depthOf(SLIP_POS.x, SLIP_POS.y), fn: () => drawFig3D(P, SLIP_POS.x, SLIP_POS.y, keeperColor, 6.5, false, { phase: now * 0.0035, crouch: true }) });
+  items.push({ d: depthOf(UMPIRE_POS.x, UMPIRE_POS.y), fn: () => drawUmpire3D(P, UMPIRE_POS.x, UMPIRE_POS.y) });
+  G.fielders.forEach(f => {
+    const chasing = Math.hypot(f.tx - f.x, f.ty - f.y) > 3 || Math.hypot(f.hx - f.x, f.hy - f.y) > 12;
+    items.push({ d: depthOf(f.x - PITCH_X, f.y), fn: () => drawFig3D(P, f.x - PITCH_X, f.y, bowlColor, 5.5, false, { phase: chasing ? now * 0.02 + f.x : now * 0.003 + f.x, running: chasing }) });
+  });
   // control ring under the striker when the human is batting
   if (inn.humanBats) items.push({ d: depthOf(0, BAT_Y) + 1, fn: () => drawControlRing(P, 0, BAT_Y) });
   items.sort((a, b) => b.d - a.d);
   items.forEach(it => it.fn());
+}
+function drawUmpire3D(P, wx, wy) {
+  const base = P(wx, wy, 0), top = P(wx, wy, 48);
+  if (!base || !top) return;
+  const u = base.s, bx = base.x, by = base.y;
+  // shadow
+  ctx.fillStyle = 'rgba(0,0,0,.3)';
+  ctx.beginPath(); ctx.ellipse(bx, by, Math.max(1, 9 * u), Math.max(0.5, 4 * u), 0, 0, Math.PI * 2); ctx.fill();
+  // legs (dark trousers)
+  ctx.strokeStyle = '#1a1f26'; ctx.lineWidth = Math.max(1.5, 4.6 * u); ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(bx - 4 * u, by); ctx.lineTo(bx - 3 * u, by - 16 * u); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(bx + 4 * u, by); ctx.lineTo(bx + 3 * u, by - 16 * u); ctx.stroke();
+  // long white coat
+  ctx.fillStyle = '#eef2f5';
+  ctx.beginPath();
+  ctx.moveTo(bx - 8 * u, by - 12 * u); ctx.lineTo(bx - 7 * u, by - 36 * u);
+  ctx.quadraticCurveTo(bx, by - 38 * u, bx + 7 * u, by - 36 * u);
+  ctx.lineTo(bx + 8 * u, by - 12 * u); ctx.closePath(); ctx.fill();
+  // head + white hat
+  ctx.fillStyle = '#c98d5a';
+  ctx.beginPath(); ctx.arc(bx, by - 42 * u, Math.max(1, 6.2 * u), 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#f6f7f8';
+  ctx.beginPath(); ctx.arc(bx, by - 43.5 * u, Math.max(1, 6.4 * u), Math.PI, Math.PI * 2); ctx.fill();
+  ctx.fillRect(bx - 6.8 * u, by - 44 * u, 13.6 * u, Math.max(1, 1.6 * u));
 }
 
 function draw(now) {
@@ -1475,8 +1651,15 @@ function drawStumps(x, y, broken) {
 }
 function drawPlayers(now) {
   const inn = G.innings;
-  const batColor = inn.bat === S.human ? (inn.bat.kit || inn.bat.color) : (inn.bat.kit || inn.bat.color);
-  const bowlColor = inn.bowl === S.human ? (inn.bowl.kit || inn.bowl.color) : (inn.bowl.kit || inn.bowl.color);
+  const batColor = inn.bat.kit || inn.bat.color;
+  const bowlColor = inn.bowl.kit || inn.bowl.color;
+  // keeper, slip, umpire (2D top-down)
+  ctx.fillStyle = bowlColor;
+  circle(PITCH_X + KEEPER_POS.x, KEEPER_POS.y, 6);
+  circle(PITCH_X + SLIP_POS.x, SLIP_POS.y, 5.5);
+  circle(PITCH_X + UMPIRE_POS.x, UMPIRE_POS.y, 6.5);
+  ctx.fillStyle = '#eef2f5';
+  circle(PITCH_X + UMPIRE_POS.x, UMPIRE_POS.y - 2, 4);
   // bowler
   ctx.fillStyle = bowlColor;
   circle(PITCH_X, G.bowlerY, 9);
@@ -1489,7 +1672,7 @@ function drawPlayers(now) {
   ctx.strokeStyle = '#e8d9b0'; ctx.lineWidth = 4; ctx.lineCap = 'round';
   line(PITCH_X + 8, BAT_Y + 2, PITCH_X + 16, BAT_Y - 14);
   // fielders
-  ctx.fillStyle = inn.bowl.kit || inn.bowl.color;
+  ctx.fillStyle = bowlColor;
   G.fielders.forEach(f => circle(f.x, f.y, 5.5));
 }
 function ballPos(now) {
@@ -1514,19 +1697,22 @@ function drawBall(now) {
     if (G.phase === 'flight') {
       const bp = ballPos(now);
       if (bp) {
+        const p = clamp((now - G.releaseTime) / (G.hitTime - G.releaseTime), 0, 1.15);
+        const height = deliveryHeight(G.del, p);
         // pitch mark after phase a
         if (bp.phase === 'b' && bp.u < 0.5) {
           ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.lineWidth = 2;
           ctx.beginPath(); ctx.arc(G.del.px, G.del.py, 6, 0, Math.PI * 2); ctx.stroke();
         }
-        // shadow
+        // shadow stays on the ground; ball lifts by height
+        const lift = height * 0.45;
         ctx.fillStyle = 'rgba(0,0,0,.3)';
         ctx.beginPath(); ctx.ellipse(bp.x + 3, bp.y + 5, 5, 2.5, 0, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = '#fff';
-        circle(bp.x, bp.y, 5);
+        circle(bp.x, bp.y - lift, 5);
         // seam
         ctx.strokeStyle = '#d33'; ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.arc(bp.x, bp.y, 3, 0.4, 2.4); ctx.stroke();
+        ctx.beginPath(); ctx.arc(bp.x, bp.y - lift, 3, 0.4, 2.4); ctx.stroke();
       }
     }
   }
@@ -1535,19 +1721,26 @@ function drawBall(now) {
     const a = G.ballAnim;
     const u = clamp((now - a.t0) / a.dur, 0, 1);
     const x = a.x0 + (a.x1 - a.x0) * u;
-    const y = a.y0 + (a.y1 - a.y0) * u - Math.sin(u * Math.PI) * (a.fly ? 90 : a.kind === 'four' ? 8 : 30);
+    const y = a.y0 + (a.y1 - a.y0) * u;
+    let drop;
+    if (a.fly) drop = Math.sin(u * Math.PI) * 90;
+    else if (a.kind === 'four') drop = Math.sin(u * Math.PI) * 8;
+    else if (a.kind === 'wicket' && a.x1 !== a.x0) drop = Math.sin(u * Math.PI) * 46;
+    else drop = Math.sin(u * Math.PI) * 26;
     const r = a.fly ? 5 + Math.sin(u * Math.PI) * 4 : 5;
     if (u >= 1) a.gone = a.fly; // six disappears over the rope
     if (!a.gone) {
       // trail
       ctx.strokeStyle = 'rgba(255,255,255,.25)'; ctx.lineWidth = 2;
-      line(a.x0, a.y0, x, y);
+      line(a.x0, a.y0, x, y - drop);
+      ctx.fillStyle = 'rgba(0,0,0,.25)';
+      ctx.beginPath(); ctx.ellipse(x, y + 2, 4, 2, 0, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = '#fff';
-      circle(x, y, r);
-    } else if (u < 1.2) {
+      circle(x, y - drop, r);
+    } else if (u < 1.15) {
       // fade six into stands
-      ctx.fillStyle = 'rgba(255,255,255,' + (1 - (u - 1) / 0.2) * 0.6 + ')';
-      circle(a.x1, a.y1, 4);
+      ctx.fillStyle = 'rgba(255,255,255,' + (1 - (u - 1) / 0.15) * 0.6 + ')';
+      circle(a.x1, a.y1 - 30, 4);
     }
   }
 }
