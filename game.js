@@ -1,0 +1,2341 @@
+'use strict';
+/* ============================================================
+   YORKER — an arcade cricket game
+   Time your shots. Bowl express yorkers. Chase totals.
+   ============================================================ */
+
+const $ = s => document.querySelector(s);
+const $on = (sel, ev, fn) => { const el = $(sel); if (el) el.addEventListener(ev, fn); };
+const rand = (a, b) => a + Math.random() * (b - a);
+const ri = (a, b) => Math.floor(rand(a, b + 1));
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
+
+/* ---------------- audio ---------------- */
+let AC = null, soundOn = true;
+function ensureAudio() {
+  if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { } }
+  if (AC && AC.state === 'suspended') AC.resume();
+}
+function tone(f, dur, type = 'square', g = 0.05, when = 0, slide = 0) {
+  if (!soundOn || !AC) return;
+  const t0 = AC.currentTime + when;
+  const o = AC.createOscillator(), gn = AC.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t0);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, f + slide), t0 + dur);
+  gn.gain.setValueAtTime(g, t0);
+  gn.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(gn).connect(AC.destination);
+  o.start(t0); o.stop(t0 + dur + 0.02);
+}
+function noise(dur, g = 0.08, when = 0, fc = 1200) {
+  if (!soundOn || !AC) return;
+  const t0 = AC.currentTime + when;
+  const len = Math.max(1, Math.floor(AC.sampleRate * dur));
+  const buf = AC.createBuffer(1, len, AC.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = AC.createBufferSource(); src.buffer = buf;
+  const flt = AC.createBiquadFilter(); flt.type = 'lowpass'; flt.frequency.value = fc;
+  const gn = AC.createGain(); gn.gain.value = g;
+  src.connect(flt).connect(gn).connect(AC.destination);
+  src.start(t0);
+}
+const sfx = {
+  tap: () => tone(660, 0.05, 'square', 0.03),
+  lock: () => { tone(440, 0.07, 'square', 0.045); tone(880, 0.09, 'square', 0.04, 0.06); },
+  swing: () => noise(0.12, 0.05, 0, 2400),
+  crack: () => { tone(180, 0.08, 'square', 0.09, 0, -80); noise(0.09, 0.1, 0, 3000); },
+  four: () => { sfx.crack(); tone(523, 0.1, 'square', 0.05, 0.1); tone(784, 0.14, 'square', 0.05, 0.2); },
+  six: () => { sfx.crack(); tone(523, 0.09, 'square', 0.05, 0.1); tone(659, 0.09, 'square', 0.05, 0.19); tone(880, 0.2, 'square', 0.06, 0.28); },
+  wicket: () => { tone(300, 0.18, 'sawtooth', 0.07, 0, -180); noise(0.2, 0.09, 0, 900); },
+  dot: () => tone(220, 0.06, 'sine', 0.03),
+  crowd: () => noise(0.7, 0.05, 0, 700),
+  win: () => { [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.16, 'square', 0.05, i * 0.13)); },
+  lose: () => { [392, 330, 262, 196].forEach((f, i) => tone(f, 0.2, 'sawtooth', 0.04, i * 0.16)); },
+};
+
+/* ---------------- teams ---------------- */
+const TEAMS = [
+  { name: 'Kingsbridge Royals', short: 'KGR', city: 'Kingsbridge', color: '#7b5cff', strength: 5 },
+  { name: 'Saltmarsh Sharks', short: 'SSH', city: 'Saltmarsh', color: '#2f9ddb', strength: 4 },
+  { name: 'Redgum Rulers', short: 'RRR', city: 'Redgum Plains', color: '#e0533d', strength: 4 },
+  { name: 'Harbour City Harriers', short: 'HCH', city: 'Harbour City', color: '#2fbf71', strength: 3 },
+  { name: 'Northern Nomads', short: 'NNM', city: 'Northgate', color: '#c9c2b4', strength: 3 },
+  { name: 'Copper Coast Comets', short: 'CCC', city: 'Copper Coast', color: '#e8a33d', strength: 2 },
+  { name: 'Willowmere Whalers', short: 'WWW', city: 'Willowmere', color: '#5cc8c2', strength: 2 },
+  { name: 'Stonfield Strikers', short: 'STS', city: 'Stonfield', color: '#d459a0', strength: 2 },
+];
+const FIRST = ['Arjun', 'Dev', 'Marcus', 'Liam', 'Kofi', 'Tomas', 'Ravi', 'Jamal', 'Otis', 'Peri', 'Sani', 'Alexi', 'Bo', 'Cyrus', 'Dunstan', 'Elji', 'Farid', 'GHAR', 'Hobi', 'Ines', 'Jonah', 'Kirk', 'Luca', 'Maddox', 'Nels', 'Oswin', 'Petar', 'Quill', 'Rasmus', 'Sven', 'Titan', 'Ugo', 'Viggo', 'Wes', 'Xander', 'Yves', 'Zeke'];
+const LAST = ['Abara', 'Bandari', 'Chalk', 'Duran', 'Echo', 'Fenwick', 'Grewal', 'Hollow', 'Ibsen', 'Jhaira', 'Kalu', 'Lindqvist', 'Moss', 'Nkosi', 'Oduya', 'Prater', 'Quane', 'Rasheed', 'Stodd', 'Tamaru', 'Ubald', 'Varga', 'Wolfe', 'Younus', 'Zara'];
+TEAMS.forEach((t, ti) => {
+  t.roster = [];
+  const used = new Set();
+  while (t.roster.length < 8) {
+    const n = pick(FIRST) + ' ' + pick(LAST);
+    if (used.has(n)) continue;
+    used.add(n);
+    t.roster.push({ name: n, skill: clamp(45 + t.strength * 5 + ri(-4, 4), 30, 85) });
+  }
+});
+
+/* ---------------- uniforms ---------------- */
+const KIT_COLORS = ['#7b5cff', '#2f9ddb', '#e0533d', '#2fbf71', '#c9c2b4', '#e8a33d', '#5cc8c2', '#d459a0', '#d7fe43', '#f3f6f8', '#1b2a3d', '#8a4dff'];
+const DEFAULT_KITS = TEAMS.map(t => t.color);
+function loadKits() {
+  try { return JSON.parse(localStorage.getItem('yorker.kits.v1')) || {}; } catch (e) { return {}; }
+}
+function applyKits() {
+  const kits = loadKits();
+  TEAMS.forEach((t, i) => { t.kit = kits[t.short] || DEFAULT_KITS[i]; });
+}
+function saveKit(team, color) {
+  const kits = loadKits();
+  kits[team.short] = color;
+  try { localStorage.setItem('yorker.kits.v1', JSON.stringify(kits)); } catch (e) { }
+  applyKits();
+}
+applyKits();
+
+/* ---------------- career stats (per player, all modes) ---------------- */
+const STAT_KEYS = ['matches', 'runs', 'balls', 'fours', 'sixes', 'outs', 'highest', 'overs', 'runsConceded', 'wickets', 'bestBowling', 'fifties', 'hundreds', 'ducks', 'mans', 'sixBest', 'wktHauls'];
+function emptyStats() { const s = {}; STAT_KEYS.forEach(k => s[k] = 0); return s; }
+let career = null;
+function loadCareer() {
+  try { career = JSON.parse(localStorage.getItem('yorker.career.v1')) || {}; } catch (e) { career = {}; }
+  STAT_KEYS.forEach(k => { if (typeof career[k] !== 'number') career[k] = 0; });
+}
+function saveCareer() { try { localStorage.setItem('yorker.career.v1', JSON.stringify(career)); } catch (e) { } }
+loadCareer();
+
+/* ---------------- trophies ---------------- */
+function loadTrophies() {
+  try { return JSON.parse(localStorage.getItem('yorker.trophies.v1')) || []; } catch (e) { return []; }
+}
+function addTrophy(name, date) {
+  const tr = loadTrophies();
+  tr.push({ name, date: date || new Date().toISOString().slice(0, 10) });
+  try { localStorage.setItem('yorker.trophies.v1', JSON.stringify(tr)); } catch (e) { }
+}
+
+/* ---------------- config / app state ---------------- */
+const S = {
+  difficulty: 'pro',
+  overs: 10,
+  human: null, ai: null,
+  first: 'bat',
+  pickState: 0,
+  camera: 'top', // 'top' | '3d'
+};
+const TIMING = {
+  casual: { window: 120, perfect: 45, meterHalf: 0.10, aiSigma: 170 },
+  pro: { window: 80, perfect: 28, meterHalf: 0.075, aiSigma: 130 },
+  legend: { window: 55, perfect: 18, meterHalf: 0.055, aiSigma: 95 },
+};
+const SHOTS = [
+  { id: 'drive', label: 'Drive', key: '1' },
+  { id: 'flick', label: 'Flick', key: '2' },
+  { id: 'pull', label: 'Pull', key: '3' },
+  { id: 'cut', label: 'Cut', key: '4' },
+  { id: 'sweep', label: 'Sweep', key: '5' },
+  { id: 'slog', label: 'Slog', key: '6' },
+  { id: 'uppercut', label: 'Uppercut', key: '7' },
+  { id: 'leave', label: 'Leave', key: '8' },
+];
+const DELIVERY_PLANS = [
+  { id: 'fast', label: 'Fast' },
+  { id: 'swing', label: 'Swing' },
+  { id: 'spin', label: 'Spin' },
+  { id: 'bouncer', label: 'Bouncer' },
+  { id: 'slower', label: 'Slower ball' },
+  { id: 'cutter', label: 'Cutter' },
+];
+
+/* ---------------- achievements ---------------- */
+const ACHIEVEMENTS = [
+  { id: 'debut', name: 'First over', desc: 'Finish your first match.' },
+  { id: 'century', name: 'Big Hundred', desc: 'Score a century in one innings.' },
+  { id: 'fifty', name: 'Half Ton', desc: 'Score 50 or more in one innings.' },
+  { id: 'sixhammer', name: 'Six Hammer', desc: 'Hit 4 sixes in one match.' },
+  { id: 'fivefer', name: 'Five-for', desc: 'Take 5 wickets in one innings.' },
+  { id: 'hatrick', name: 'Hat-trick!', desc: 'Three wickets in three consecutive balls.' },
+  { id: 'wall', name: 'The Wall', desc: 'Defend a total without losing a wicket.' },
+  { id: 'superover', name: 'Over and Out', desc: 'Take a wicket with every ball of an over (6+ balls).' },
+  { id: 'drswin', name: 'Pavilion Point', desc: 'Win a DRS review as the batter.' },
+  { id: 'drslose', name: 'Lucky Umpire', desc: 'Lose a DRS review.' },
+  { id: 'chase', name: 'Cold Blooded', desc: 'Win a chase with 1 ball to spare.' },
+  { id: 'defend', name: 'Goal Stand', desc: 'Defend a total by 5 runs or fewer.' },
+  { id: 'trophy1', name: 'First Title', desc: 'Win a tournament.' },
+  { id: 'trophy3', name: ' dynasty', desc: 'Win 3 tournaments.' },
+  { id: 'season1', name: 'League Champions', desc: 'Win a season.' },
+  { id: 'duck', name: 'Duck', desc: 'Get out for 0. It happens to everyone.' },
+];
+function loadAchievements() {
+  try { return JSON.parse(localStorage.getItem('yorker.ach.v1')) || {}; } catch (e) { return {}; }
+}
+function unlockAchievement(id) {
+  const a = loadAchievements();
+  if (a[id]) return;
+  const def = ACHIEVEMENTS.find(x => x.id === id);
+  if (!def) return;
+  a[id] = Date.now();
+  try { localStorage.setItem('yorker.ach.v1', JSON.stringify(a)); } catch (e) { }
+  toast('🏅 ' + def.name, def.desc);
+}
+
+/* kit swatches on the team picker */
+function renderKitRow() {
+  const row = $('#kit-row'), box = $('#kit-swatches');
+  if (!row || !box) return;
+  const show = !!(S.human);
+  row.classList.toggle('hidden', !show);
+  if (!show) { box.innerHTML = ''; return; }
+  box.innerHTML = '';
+  KIT_COLORS.forEach(c => {
+    const b = document.createElement('button');
+    b.className = 'swatch' + (S.human.kit === c ? ' sel' : '');
+    b.style.background = c;
+    b.title = c;
+    b.onclick = () => { ensureAudio(); sfx.tap(); saveKit(S.human, c); renderKitRow(); renderTeamGrid(); };
+    box.appendChild(b);
+  });
+}
+function toast(title, sub) {
+  const box = $('#toasts');
+  if (!box) return;
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.innerHTML = title + (sub ? `<small>${sub}</small>` : '');
+  box.appendChild(t);
+  setTimeout(() => t.classList.add('fade'), 3600);
+  setTimeout(() => t.remove(), 4300);
+}
+
+/* ---------------- game state ---------------- */
+let G = null;
+
+/* match context: 'exhibition' | 'tournament' | 'season' */
+function newMatchContext() {
+  return { mode: 'exhibition', onEnd: null };
+}
+
+function newInnings(batTeam, bowlTeam, target) {
+  const batRoster = batTeam.roster.map(p => ({ name: p.name, skill: p.skill, runs: 0, balls: 0, fours: 0, sixes: 0, out: null, form: 0 }));
+  return {
+    bat: batTeam, bowl: bowlTeam, target: target || null,
+    runs: 0, wkts: 0, legal: 0,
+    roster: batRoster, nextBat: 2,
+    striker: batRoster[0], nonstriker: batRoster[1] || null,
+    bowler: null, bowlerStats: {},
+    recent: [],
+    humanBats: batTeam === S.human,
+    drsLeft: 1, drsUsedThisInnings: false,
+    sixesThisMatch: 0,
+    lastBalls: [], // for hat-trick detection: 'W' or anything else
+    overWkts: [], // wickets per over this innings
+    statsSnapshot: {}, // career deltas keyed by player name
+  };
+}
+
+function startMatch() {
+  const human = S.human, ai = S.ai;
+  G = {
+    ctx: newMatchContext(),
+    paused: false,
+    phase: 'idle', deadline: 0,
+    inningsNo: 0, firstInnings: null, innings: null,
+    recentComm: [],
+    swung: false, swingErr: null, leaveIntent: false,
+    aiSwingAt: null, aiShot: null, lastShot: null,
+    del: null, hitTime: 0, releaseTime: 0,
+    bannerUntil: 0,
+    particles: [],
+    fielders: makeFielders(),
+    bowlerY: 40,
+    ballAnim: null,
+    stumpsBroken: false,
+    plan: 'fast',
+    shot: 'drive',
+    inningsStarted: false,
+    drsPending: null, // outcome waiting for a DRS decision
+    meterZone: 0.5, meterStart: 0, lineAcc: 1, lenAcc: 1, lenT: 0.6, lineOff: 0, loose: false,
+    planHistory: [], // last N delivery plans used (AI adaptation)
+    aiKnowsPlan: false,
+  };
+  // toss / first innings
+  let humanBatsFirst;
+  if (S.first === 'bat') humanBatsFirst = true;
+  else if (S.first === 'bowl') humanBatsFirst = false;
+  else humanBatsFirst = Math.random() < 0.5;
+
+  showScreen('screen-game');
+  if (S.first === 'toss') {
+    const humanWon = Math.random() < 0.5;
+    if (humanWon) {
+      overlay('You won the toss!', 'Bat or bowl?', [
+        { label: 'Bat first', cls: 'btn-primary', fn: () => { hideOverlay(); beginInnings(true); } },
+        { label: 'Bowl first', fn: () => { hideOverlay(); beginInnings(false); } },
+      ]);
+      G.paused = true;
+      return;
+    } else {
+      const aiBats = Math.random() < 0.6;
+      overlay(ai.name + ' won the toss', aiBats ? 'They chose to bat.' : 'They chose to bowl.', [
+        { label: 'OK', cls: 'btn-primary', fn: () => { hideOverlay(); beginInnings(!aiBats); } },
+      ]);
+      G.paused = true;
+      return;
+    }
+  }
+  beginInnings(humanBatsFirst);
+}
+
+function beginInnings(humanBatsFirst) {
+  if (G.inningsStarted) return; // only one innings per match
+  G.inningsStarted = true;
+  const inn = newInnings(
+    humanBatsFirst ? S.human : S.ai,
+    humanBatsFirst ? S.ai : S.human
+  );
+  G.innings = inn;
+  G.inningsNo = (G.inningsNo || 0) + 1;
+  if (G.inningsNo === 1) G.firstInnings = inn;
+  // set bowler
+  if (inn.humanBats) {
+    // AI bowls — pick a bowler from their roster each over
+    inn.bowler = { name: pick(inn.bowl.roster).name, you: false };
+  } else {
+    inn.bowler = { name: 'You', you: true, skill: 62 };
+  }
+  inn.bowlerStats[inn.bowler.name] = { balls: 0, runs: 0, wkt: 0 };
+  G.phase = 'idle';
+  G.deadline = performance.now() + 900;
+  pushComm(inn.humanBats
+    ? `First innings — ${inn.bat.name} batting. ${inn.bowl.name} to bowl.`
+    : `First innings — you are batting. ${inn.bowl.name}'s bowler on.`);
+  updateHUD();
+  buildChips();
+}
+
+/* ---------------- field / rendering constants ---------------- */
+const W = 960, H = 600;
+const PITCH_X = 480;
+const BAT_Y = 478;         // striker hit plane
+const STUMP_BAT_Y = 486;   // striker stumps
+const STUMP_BOWL_Y = 116;  // bowler stumps
+const RELEASE = { x: PITCH_X, y: 104 };
+const FIELDER_SPOTS = [
+  [250, 150, 'point'], [710, 150, 'cover'], [150, 330, 'deep cover'], [810, 330, 'deep point'],
+  [330, 470, 'long off'], [630, 470, 'long on'], [480, 170, 'mid-off'], [200, 210, 'square'], [760, 210, 'midwicket'],
+];
+function makeFielders() {
+  return FIELDER_SPOTS.map(([x, y, nm]) => ({ x, y, hx: x, hy: y, tx: x, ty: y, nm }));
+}
+function yOfT(t) { return 110 + t * (STUMP_BAT_Y - 110); }
+function lenClass(t) {
+  if (t >= 1.04) return 'bouncer';
+  if (t >= 0.86) return 'yorker';
+  if (t >= 0.68) return 'full';
+  if (t >= 0.5) return 'good';
+  return 'short';
+}
+const LEN_LABEL = { yorker: 'YORKER', full: 'FULL', good: 'GOOD', short: 'SHORT', fulltoss: 'FULL TOSS', bouncer: 'BOUNCER' };
+
+/* ---------------- delivery construction ---------------- */
+function buildAIDelivery(inn) {
+  const strength = inn.bowl.strength;
+  const type = pick(['fast', 'fast', 'swing', 'spin', 'bouncer', 'slower']);
+  const skill = clamp(45 + strength * 5 + ri(-4, 4), 30, 85);
+  const spread = (86 - skill) * 1.1; // px sigma for line
+  let t = rand(0.48, 0.88);
+  let loose = false;
+  const r = Math.random();
+  if (r < 0.07) { t = rand(1.0, 1.08); loose = true; }        // full toss
+  else if (r < 0.16) { t = rand(0.34, 0.47); }                 // short
+  else if (r < 0.3) { t = rand(0.88, 0.98); }                  // yorker-ish
+  else if (r < 0.38 && type === 'bouncer') { t = rand(1.02, 1.1); } // bouncer
+  const lineOff = clamp(gauss() * spread * 0.5, -80, 80);
+  return makeDelivery(type, t, lineOff, loose);
+}
+function makeDelivery(type, t, lineOff, loose) {
+  let speedKph, tFlight, drift;
+  switch (type) {
+    case 'fast': speedKph = ri(138, 149); tFlight = 640; drift = gauss() * 6; break;
+    case 'swing': speedKph = ri(126, 140); tFlight = 700; drift = gauss() * 26; break;
+    case 'spin': speedKph = ri(82, 96); tFlight = 820; drift = gauss() * 30; break;
+    case 'bouncer': speedKph = ri(134, 146); tFlight = 650; drift = gauss() * 8; break;
+    case 'slower': speedKph = ri(96, 112); tFlight = 780; drift = gauss() * 10; break;
+    case 'cutter': speedKph = ri(112, 128); tFlight = 720; drift = gauss() * 20; break;
+    default: speedKph = ri(120, 140); tFlight = 700; drift = gauss() * 10;
+  }
+  // bouncers must be short-pitched to actually rise
+  if (type === 'bouncer' && t < 0.4) t = rand(0.42, 0.52);
+  const px = PITCH_X + lineOff;
+  const py = yOfT(clamp(t, 0.3, 1.1));
+  const endX = px + drift;
+  const hitsStumps = Math.abs(endX - PITCH_X) < 20 && t >= 0.5 && t <= 1.0;
+  return {
+    type, speedKph, tFlight, t: clamp(t, 0.3, 1.1), loose,
+    lineOff, drift, px, py, endX,
+    lengthClass: loose && t > 1.0 ? 'fulltoss' : lenClass(t),
+    hitsStumps,
+  };
+}
+
+/* ---------------- outcome resolution ---------------- */
+function shotFit(shot, del) {
+  const L = del.lengthClass;
+  const full = L === 'full' || L === 'yorker' || L === 'fulltoss';
+  const short = L === 'short';
+  const bouncer = L === 'bouncer';
+  switch (shot) {
+    case 'drive': return full ? 0.12 : L === 'good' ? 0.04 : bouncer ? -0.2 : -0.12;
+    case 'flick': return full ? 0.12 : bouncer ? -0.08 : -0.10;
+    case 'pull': return short ? 0.12 : bouncer ? 0.06 : -0.12;
+    case 'cut': return short ? 0.10 : bouncer ? -0.06 : -0.12;
+    case 'sweep': return (full ? 0.10 : -0.06) + (del.type === 'spin' ? 0.06 : 0);
+    case 'slog': return short ? 0.04 : bouncer ? 0.08 : 0;
+    case 'uppercut': return bouncer ? 0.16 : short ? 0.02 : -0.18;
+  }
+  return 0;
+}
+function shotAngle(shot) {
+  // 0deg = straight up the ground (toward bowler). Negative = leg side (screen-left), positive = off (screen-right)
+  switch (shot) {
+    case 'drive': return rand(-16, 16);
+    case 'flick': return rand(-70, -42);
+    case 'pull': return rand(-105, -68);
+    case 'cut': return rand(64, 96);
+    case 'sweep': return rand(-140, -110);
+    case 'slog': return rand(-85, 85);
+    case 'uppercut': return rand(-120, -95);
+  }
+  return 0;
+}
+function resolveBall(shot, errMs, del, batSkill, isHuman, form) {
+  const T = TIMING[S.difficulty];
+  if (shot === 'leave') {
+    if (del.hitsStumps && Math.random() < 0.5) return { kind: 'wicket', runs: 0, text: 'Bowled! He left the straight one and his stumps are shattered.', symbol: 'W' };
+    return { kind: 'dot', runs: 0, text: 'Leaves it outside the off stump. No shot offered.', symbol: '•', beat: true };
+  }
+  const err = errMs == null ? 9999 : Math.abs(errMs);
+  const q = clamp(1 - err / T.window, 0, 1);
+  const fit = shotFit(shot, del);
+  // form: 0..10 — a batter in form plays easier shots, a cold one is tight
+  const formBonus = form ? (form - 5) * 0.012 : 0;
+  let base = q * 0.72 + 0.26 + fit + rand(-0.07, 0.07) + (batSkill - 60) / 380 + formBonus;
+  if (del.loose) base += 0.18;
+
+  if (q <= 0.02) {
+    if (del.hitsStumps && Math.random() < 0.55) return { kind: 'wicket', runs: 0, text: 'Bowled him! A big loose swing and the stumps are everywhere.', symbol: 'W' };
+    return { kind: 'dot', runs: 0, text: errMs != null ? 'Swung and missed! Beaten outside off.' : 'Beaten! The ball whizzed past the bat.', symbol: '•', beat: true };
+  }
+  const risk = shot === 'slog' ? 0.10 : shot === 'sweep' ? 0.06 : shot === 'uppercut' ? 0.08 : 0.02;
+  if (q < 0.45 && Math.random() < (0.45 - q) * 1.5 + risk) {
+    const how = del.lengthClass === 'short' || del.lengthClass === 'bouncer'
+      ? pick(['Skied to midwicket!', 'Pop to deep square leg!', 'Straight to long-on!', 'Up in the air to point!'])
+      : pick(['Edge and taken behind!', 'Caught to cover!', 'Dragged on to the bowler!', 'Little chance to mid-off!']);
+    return { kind: 'wicket', runs: 0, text: pick(['Caught!', 'Gone!']) + ' ' + how, symbol: 'W', catchable: true };
+  }
+  const sixP = shot === 'slog' ? 0.55 : shot === 'uppercut' ? 0.48 : shot === 'pull' || shot === 'cut' ? 0.34 : 0.30;
+  if (base >= 0.95 && Math.random() < sixP) {
+    return { kind: 'six', runs: 6, text: pick(['MASSIVE! That is out of the ground!', 'Sixed! Into the stands!', 'Huge! That vanishes over long-on!']), symbol: '6' };
+  }
+  if (base >= 0.80) {
+    return { kind: 'four', runs: 4, text: pick(['FOUR! Races to the rope!', 'Beautifully timed — four!', 'Pierces the field — four!']), symbol: '4' };
+  }
+  let runs = 0;
+  if (base >= 0.66) runs = Math.random() < 0.4 ? 3 : 2;
+  else if (base >= 0.52) runs = Math.random() < 0.6 ? 2 : 1;
+  else if (base >= 0.40) runs = Math.random() < 0.55 ? 1 : 0;
+  const txt = runs === 0
+    ? pick(['Defended back to the bowler.', 'Blocked out. No run.', 'Pressed against — dot ball.'])
+    : runs === 1 ? pick(['Pushed into the gap — they sneak a single.', 'Placed nicely, one run.'])
+      : runs === 2 ? pick(['Into the gap, two runs!', 'Worked away for a couple.'])
+        : pick(['Three! Great running!', 'Into the deep, they come back for three.']);
+  return { kind: 'runs', runs, text: txt, symbol: String(runs) };
+}
+
+/* ---------------- ball / innings flow ---------------- */
+function startBall(now) {
+  const inn = G.innings;
+  G.swung = false; G.swingErr = null; G.leaveIntent = false;
+  G.aiSwingAt = null; G.aiTempo = null; G.ballAnim = null; G.stumpsBroken = false;
+  G.fielders.forEach(f => { f.x = f.hx; f.y = f.hy; f.tx = f.hx; f.ty = f.hy; });
+  if (inn.humanBats) {
+    // human batting: AI bowls
+    G.del = buildAIDelivery(inn);
+  } else {
+    G.del = null; // built after meters
+  }
+  G.phase = 'runup';
+  G.deadline = now + rand(520, 760);
+  G.bowlerY = 40;
+}
+function launchBall(now) {
+  const inn = G.innings;
+  if (!G.del) {
+    // human bowling: meters already done, build from stored meter results
+    G.del = makeDelivery(G.plan, G.lenT, G.lineOff, G.loose);
+  }
+  G.releaseTime = now;
+  G.hitTime = now + G.del.tFlight + rand(-25, 25);
+  // track the human's bowling patterns for AI adaptation
+  if (!inn.humanBats && G.del) {
+    G.planHistory.push(G.del.type);
+    if (G.planHistory.length > 8) G.planHistory.shift();
+    const counts = {};
+    G.planHistory.forEach(p => counts[p] = (counts[p] || 0) + 1);
+    const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+    G.aiKnowsPlan = top && top[1] >= 4;
+    G.lastPlan = G.del.type;
+  }
+  if (!inn.humanBats) {
+    // AI batting: schedule its swing. Sigma is tuned so even casual players see
+    // real misses, dots and wickets against the AI.
+    const T = TIMING[S.difficulty];
+    let sigma = T.aiSigma;
+    if (G.del.loose) sigma *= 0.8;
+    if (G.del.lengthClass === 'yorker') sigma *= 1.15;
+    G.aiSwingAt = G.hitTime + clamp(gauss() * sigma, -180, 180);
+    // AI chase tempo: attack when the required rate is high, rotate when low
+    if (inn.target) {
+      const need = inn.target - inn.runs;
+      const ballsLeft = S.overs * 6 - inn.legal;
+      const rrr = ballsLeft > 0 ? need / ballsLeft * 6 : 99;
+      G.aiTempo = rrr > 9 ? 'attack' : rrr > 7 ? 'normal' : 'rotate';
+    }
+    G.aiShot = aiShot(G.del);
+  }
+  G.phase = 'flight';
+  sfx.swing();
+}
+function aiShot(del) {
+  const r = Math.random();
+  if (Math.abs(del.lineOff) > 62 && r < 0.4) return 'leave';
+  // AI has learned your patterns: if you overuse one plan, it preps for it
+  const learned = G.aiKnowsPlan && G.lastPlan === del.type;
+  if (G.aiTempo === 'attack') {
+    // hunt boundaries regardless of risk
+    if (r < 0.45) return 'slog';
+    if (r < 0.7) return del.lengthClass === 'bouncer' ? 'uppercut' : 'pull';
+    return 'drive';
+  }
+  if (G.aiTempo === 'rotate') {
+    // singles and twos: safe shots
+    if (r < 0.45) return 'drive';
+    if (r < 0.75) return 'flick';
+    return 'sweep';
+  }
+  if (del.lengthClass === 'bouncer') {
+    if (learned) return r < 0.6 ? 'uppercut' : r < 0.85 ? 'pull' : 'leave';
+    return r < 0.35 ? 'uppercut' : r < 0.6 ? 'pull' : r < 0.8 ? 'cut' : 'leave';
+  }
+  if (del.type === 'slower' && r < 0.3) return 'slog'; // baited by the wrong length
+  if (del.lengthClass === 'short') return r < 0.5 ? 'pull' : r < 0.75 ? 'cut' : r < 0.9 ? 'slog' : 'drive';
+  if (del.lengthClass === 'yorker' || del.lengthClass === 'fulltoss') return r < 0.4 ? 'drive' : r < 0.7 ? 'slog' : 'flick';
+  return r < 0.35 ? 'drive' : r < 0.6 ? 'flick' : r < 0.8 ? 'slog' : r < 0.9 ? 'sweep' : 'cut';
+}
+function humanSwing(now) {
+  if (!G || G.phase !== 'flight' || G.swung) return;
+  ensureAudio();
+  G.swung = true;
+  G.swingErr = now - G.hitTime; // negative = early
+  sfx.swing();
+}
+function humanLeave(now) {
+  if (!G || G.phase !== 'flight' || G.swung) return;
+  G.swung = true;
+  G.leaveIntent = true;
+}
+function resolveAtPlane(now) {
+  const inn = G.innings;
+  let out;
+  if (inn.humanBats) {
+    const shot = (G.leaveIntent || !G.swung) ? 'leave' : G.shot;
+    G.lastShot = shot;
+    out = resolveBall(shot, G.swung ? G.swingErr : null, G.del, 62, true, inn.striker.form);
+  } else {
+    G.lastShot = G.aiShot;
+    out = resolveBall(G.aiShot, G.aiSwingAt ? (G.aiSwingAt - G.hitTime) : null, G.del, inn.bat.roster[0].skill, false, inn.striker.form);
+    // fielding drops when human bowls
+    if (out.kind === 'wicket' && /Caught|Skied|Pop|Edge|Dragged|little|Little|Straight to/.test(out.text)) {
+      const dropP = clamp(0.22 - inn.bowl.strength * 0.015 + (S.difficulty === 'casual' ? 0.06 : S.difficulty === 'legend' ? -0.06 : 0), 0.06, 0.3);
+      if (Math.random() < dropP) {
+        out = { kind: 'drop', runs: 0, text: 'DROPPED! ' + out.text.replace('Caught!', 'A chance!').replace('Gone! ', ''), symbol: 'D' };
+      }
+    }
+  }
+  applyOutcome(out, now);
+}
+function applyOutcome(out, now) {
+  const inn = G.innings;
+  inn.legal++;
+  const bs = inn.bowlerStats[inn.bowler.name];
+  bs.balls++;
+  const striker = inn.striker;
+  striker.balls++;
+  // form: reward good shots, punish poor ones and dismissals
+  if (out.kind === 'six') striker.form = clamp(striker.form + 3, 0, 10);
+  else if (out.kind === 'four') striker.form = clamp(striker.form + 2, 0, 10);
+  else if (out.kind === 'runs') striker.form = clamp(striker.form + (out.runs >= 2 ? 1 : 0), 0, 10);
+  else if (out.kind === 'wicket') { striker.form = 0; }
+  else if (out.kind === 'dot' && out.beat) striker.form = clamp(striker.form - 1, 0, 10);
+  // recent-balls tracking for hat-trick
+  inn.lastBalls.push(out.kind === 'wicket' ? 'W' : 'x');
+  if (inn.lastBalls.length > 3) inn.lastBalls.shift();
+  // per-over wicket tracking
+  const overIdx = Math.floor((inn.legal - 1) / 6);
+  inn.overWkts[overIdx] = (inn.overWkts[overIdx] || 0) + (out.kind === 'wicket' ? 1 : 0);
+  // achievements bookkeeping
+  if (inn.humanBats) {
+    if (out.kind === 'six') {
+      inn.sixesThisMatch++;
+      if (inn.sixesThisMatch >= 4) unlockAchievement('sixhammer');
+    }
+    if (striker.runs >= 50 && striker.runs - (out.runs || 0) < 50) unlockAchievement('fifty');
+    if (striker.runs >= 100 && striker.runs - (out.runs || 0) < 100) unlockAchievement('century');
+    if (out.kind === 'wicket' && striker.runs === 0) unlockAchievement('duck');
+  }
+  if (!inn.humanBats && inn.bowler.you) {
+    // human is bowling: track five-for and hat-trick
+    if (out.kind === 'wicket') {
+      const w = bs.wkt;
+      if (w === 5) unlockAchievement('fivefer');
+      if (inn.lastBalls.length === 3 && inn.lastBalls.every(b => b === 'W')) unlockAchievement('hatrick');
+    }
+  }
+  if (out.kind === 'wicket') {
+    inn.wkts++;
+    striker.out = out.text;
+    bs.wkt++;
+    sfx.wicket();
+    if (/Bowled/.test(out.text)) { G.stumpsBroken = true; }
+    showBanner('WICKET!', 'out');
+    // DRS hook: human out and has a review left
+    if (inn.humanBats && inn.drsLeft > 0) {
+      offerDRS(out, now);
+      return; // pause resolution until the decision
+    }
+    // AI may also review (only when it makes sense and it has one left)
+    if (!inn.humanBats && inn.drsLeft > 0 && out.catchable && Math.random() < 0.5) {
+      const upheld = Math.random() < 0.55;
+      inn.drsLeft = 0;
+      if (upheld) {
+        pushComm('The AI reviews... and the on-field decision stands. It stays out.');
+        showBanner('DRS: OUT CONFIRMED', 'out');
+      } else {
+        pushComm('The AI reviews... and it is NOT OUT! Huge escape!');
+        showBanner('DRS: NOT OUT!', '');
+        sfx.four();
+        inn.wkts--; striker.out = null; bs.wkt--;
+        out = { kind: 'survived', runs: 0, text: 'Reviewed and kept his name. Lucky escape for the AI.', symbol: '•' };
+      }
+    }
+  } else if (out.kind === 'six') {
+    inn.runs += 6; striker.runs += 6; striker.sixes++; bs.runs += 6;
+    sfx.six(); showBanner('SIX!', 'six'); sfx.crowd();
+    if (inn.humanBats) inn.sixesThisMatch++;
+  } else if (out.kind === 'four') {
+    inn.runs += 4; striker.runs += 4; striker.fours++; bs.runs += 4;
+    sfx.four(); showBanner('FOUR!', 'four');
+  } else if (out.kind === 'runs') {
+    inn.runs += out.runs; striker.runs += out.runs; bs.runs += out.runs;
+    sfx.crack();
+  } else if (out.kind === 'drop') {
+    sfx.dot(); showBanner('DROPPED!', '');
+  } else if (out.kind === 'survived') {
+    sfx.dot();
+  } else {
+    sfx.dot();
+  }
+  inn.recent.push(out.symbol);
+  if (inn.recent.length > 6) inn.recent.shift();
+  pushComm(out.text);
+
+  // ball animation
+  const ang = (shotAngle(G.lastShot || (inn.humanBats ? G.shot : G.aiShot)) ) * Math.PI / 180;
+  let dist = 60, fly = false;
+  if (out.kind === 'four') dist = 460;
+  else if (out.kind === 'six') { dist = 520; fly = true; }
+  else if (out.kind === 'runs') dist = 60 + out.runs * 55;
+  else if (out.kind === 'wicket') dist = 0;
+  G.ballAnim = {
+    kind: out.kind,
+    x0: PITCH_X, y0: BAT_Y - 8,
+    x1: PITCH_X + Math.sin(ang) * dist,
+    y1: BAT_Y - 8 - Math.cos(ang) * dist,
+    fly, t0: now, dur: out.kind === 'six' ? 900 : out.kind === 'four' ? 700 : 550,
+    spin: rand(-6, 6),
+  };
+  // fielder chases for 1-3
+  if (out.kind === 'runs' && out.runs > 0) {
+    let best = null, bd = 1e9;
+    G.fielders.forEach(f => { const d = (f.x - G.ballAnim.x1) ** 2 + (f.y - G.ballAnim.y1) ** 2; if (d < bd) { bd = d; best = f; } });
+    if (best) { best.tx = G.ballAnim.x1; best.ty = G.ballAnim.y1; }
+  }
+
+  // strike rotation
+  let swapped = false;
+  if (out.kind === 'runs' && out.runs % 2 === 1) { swapStrike(); swapped = true; }
+  if (inn.legal % 6 === 0 && inn.legal > 0) {
+    if (!swapped) swapStrike();
+    // new bowler if AI bowls
+    if (!inn.humanBats) {
+      const pool = inn.bowl.roster.filter(p => p.name !== inn.bowler.name);
+      inn.bowler = { name: pick(pool).name, you: false };
+      inn.bowlerStats[inn.bowler.name] = inn.bowlerStats[inn.bowler.name] || { balls: 0, runs: 0, wkt: 0 };
+    }
+    showBanner(`END OF OVER ${Math.floor(inn.legal / 6)} — ${inn.runs}/${inn.wkts}`, '');
+    // "Over and Out" achievement: every wicket of a completed over fell to the bowler
+    if (!inn.humanBats && inn.bowler.you && inn.overWkts[overIdx] >= 1) {
+      const ballsThisOver = inn.legal % 6 === 0 ? 6 : inn.legal % 6;
+      if (ballsThisOver === 6 && inn.overWkts[overIdx] === ballsThisOver && ballsThisOver >= 6) {
+        unlockAchievement('superover');
+      }
+    }
+  }
+
+  // new batter on wicket
+  if (out.kind === 'wicket') {
+    if (inn.nextBat < inn.roster.length) {
+      inn.striker = inn.roster[inn.nextBat++];
+      setTimeout(() => { if (G) showBanner('NEW BATTER: ' + inn.striker.name.toUpperCase(), ''); }, 900);
+    }
+  }
+
+  updateHUD();
+
+  // end checks
+  const allOut = inn.wkts >= inn.roster.length - 1;
+  const oversDone = inn.legal >= S.overs * 6;
+  const chased = inn.target && inn.runs >= inn.target;
+  if (allOut || oversDone || chased) {
+    G.inningsOver = true;
+    G.endKind = allOut ? 'allout' : chased ? 'chased' : 'overs';
+  } else if (inn.legal % 6 === 0 && inn.legal > 0) {
+    // brief over break handled by banner
+  }
+
+  G.phase = 'result';
+  G.deadline = now + 1500;
+}
+function offerDRS(out, now) {
+  const inn = G.innings;
+  G.paused = true;
+  const marginal = out.catchable || /Bowled/.test(out.text);
+  const g = G; // capture: match may be torn down while the overlay is open
+  overlay('DRS — Review available',
+    `You are given out. You have <b>1 review</b> left this innings.${marginal ? ' This one looked <b>marginal</b>.' : ' This one looked <b>clear</b>.'}`,
+    [
+      {
+        label: '📺 Take review', cls: 'btn-primary', fn: () => {
+          if (G !== g) return; // match abandoned
+          hideOverlay();
+          g.paused = false;
+          inn.drsLeft = 0;
+          const p = marginal ? 0.62 : 0.3;
+          const overturned = Math.random() < p;
+          if (overturned) {
+            unlockAchievement('drswin');
+            inn.wkts--; inn.striker.out = null;
+            inn.bowlerStats[inn.bowler.name].wkt--;
+            pushComm('DRS: NOT OUT! Huge reprieve — the batting side is rock solid.');
+            showBanner('DRS: NOT OUT!', '');
+            sfx.four();
+            finishAfterDRS(now, false);
+          } else {
+            unlockAchievement('drslose');
+            pushComm('DRS: OUT confirmed. The decision stands and you walk back.');
+            showBanner('DRS: OUT CONFIRMED', 'out');
+            finishAfterDRS(now, true);
+          }
+        }
+      },
+      {
+        label: 'Accept it', fn: () => { if (G !== g) return; hideOverlay(); g.paused = false; finishAfterDRS(now, true); }
+      },
+    ]);
+}
+function finishAfterDRS(now, outStands) {
+  const inn = G && G.innings;
+  if (!inn) return;
+  // resume the rest of applyOutcome as if the decision was final
+  inn.recent.push(outStands ? 'W' : '•');
+  if (inn.recent.length > 6) inn.recent.shift();
+  if (outStands && inn.nextBat < inn.roster.length) {
+    inn.striker = inn.roster[inn.nextBat++];
+    setTimeout(() => { if (G) showBanner('NEW BATTER: ' + inn.striker.name.toUpperCase(), ''); }, 900);
+  }
+  updateHUD();
+  const allOut = inn.wkts >= inn.roster.length - 1;
+  const oversDone = inn.legal >= S.overs * 6;
+  const chased = inn.target && inn.runs >= inn.target;
+  if (allOut || oversDone || chased) { G.inningsOver = true; G.endKind = allOut ? 'allout' : chased ? 'chased' : 'overs'; }
+  G.phase = 'result';
+  G.deadline = now + 1500;
+}
+function swapStrike() {
+  const inn = G.innings;
+  const t = inn.striker; inn.striker = inn.nonstriker; inn.nonstriker = t;
+}
+function afterOutcome(now) {
+  const inn = G.innings;
+  if (G.inningsOver) {
+    if (G.inningsNo === 1) {
+      inningsBreak();
+    } else {
+      G.ended = true;
+      showResult();
+    }
+    return;
+  }
+  // chase pressure commentary
+  if (inn.target) {
+    const need = inn.target - inn.runs;
+    const ballsLeft = S.overs * 6 - inn.legal;
+    if (ballsLeft > 0 && need <= ballsLeft * 18 && Math.random() < 0.5) {
+      pushComm(`Required ${need} off ${ballsLeft}.`);
+    }
+  }
+  G.phase = 'idle';
+  G.deadline = now + 650;
+}
+function inningsBreak() {
+  const inn = G.innings;
+  const firstTotal = inn.runs, firstWkts = inn.wkts;
+  G.paused = true;
+  const html = `<b>${inn.bat.name}</b> made <b>${firstTotal}/${firstWkts}</b>.<br>` +
+    (inn.humanBats ? 'You now bowl to defend the total.' : 'You now bat — chase <b>' + (firstTotal + 1) + '</b> to win!');
+  overlay('Innings break', html, [
+    {
+      label: 'Start second innings', cls: 'btn-primary', fn: () => {
+        hideOverlay();
+        G.paused = false;
+        const inn2 = newInnings(inn.bowl, inn.bat, firstTotal + 1);
+        G.innings = inn2;
+        G.inningsNo = 2;
+        if (inn2.humanBats) {
+          inn2.bowler = { name: pick(inn2.bowl.roster).name, you: false };
+        } else {
+          inn2.bowler = { name: 'You', you: true, skill: 62 };
+        }
+        inn2.bowlerStats[inn2.bowler.name] = { balls: 0, runs: 0, wkt: 0 };
+        G.inningsOver = false; G.endKind = null;
+        pushComm(inn2.humanBats ? `Chase on! ${inn2.target} to win from ${S.overs} overs.` : `Defend ${inn2.target - 1}. You have the ball.`);
+        G.phase = 'idle';
+        G.deadline = performance.now() + 900;
+        updateHUD(); buildChips();
+      }
+    }
+  ]);
+}
+
+/* ---------------- HUD / commentary / overlays ---------------- */
+function updateHUD() {
+  const inn = G.innings;
+  $('#hud-team').textContent = (inn.humanBats ? 'YOU ' : '') + inn.bat.short;
+  $('#hud-score').textContent = `${inn.runs}/${inn.wkts}`;
+  $('#hud-overs').textContent = `ov ${(Math.floor(inn.legal / 6))}.${inn.legal % 6} / ${S.overs}`;
+  if (inn.target) {
+    const need = inn.target - inn.runs;
+    const ballsLeft = S.overs * 6 - inn.legal;
+    $('#hud-need').textContent = ballsLeft > 0 ? `Need ${need} off ${ballsLeft}` : '';
+  } else $('#hud-need').textContent = '';
+  const st = inn.striker, ns = inn.nonstriker;
+  $('#hud-batters').innerHTML = `<b>${st.name}</b> ${st.runs}(${st.balls}) · <b>${ns ? ns.name : '—'}</b> ${ns ? ns.runs + '(' + ns.balls + ')' : ''}`;
+  const bs = inn.bowlerStats[inn.bowler.name];
+  $('#hud-bowler').innerHTML = `<b>${inn.bowler.name}</b> ${bs.wkt}-${bs.runs} (${(Math.floor(bs.balls / 6))}.${bs.balls % 6})`;
+  $('#hud-chips').innerHTML = inn.recent.map(s => `<span class="chip ${s === 'W' ? 'hot' : ''}">${s}</span>`).join('');
+  // form meter
+  const fill = $('#hud-form-fill');
+  if (fill) {
+    const f = st.form || 0;
+    fill.style.width = (10 + f * 9) + '%';
+    fill.className = 'form-fill' + (f >= 7 ? ' fire' : f >= 4 ? ' hot' : '');
+  }
+  // DRS button state
+  const drs = $('#btn-drs');
+  if (drs) {
+    const canReview = inn.humanBats && inn.drsLeft > 0 && !G.inningsOver;
+    drs.disabled = !canReview;
+    drs.classList.toggle('available', canReview && inn.drsPending === false);
+  }
+}
+function pushComm(text) {
+  G.recentComm.push(text);
+  if (G.recentComm.length > 3) G.recentComm.shift();
+  $('#commentary').textContent = G.recentComm.join('  •  ');
+}
+function showBanner(text, cls) {
+  const b = $('#banner');
+  b.textContent = text;
+  b.className = cls || '';
+  b.classList.remove('hidden');
+  G.bannerUntil = performance.now() + 1300;
+}
+function overlay(title, body, actions) {
+  $('#overlay-title').textContent = title;
+  $('#overlay-body').innerHTML = body;
+  const box = $('#overlay-actions');
+  box.innerHTML = '';
+  actions.forEach(a => {
+    const b = document.createElement('button');
+    b.className = 'btn ' + (a.cls || '');
+    b.textContent = a.label;
+    b.onclick = () => { ensureAudio(); sfx.tap(); a.fn(); };
+    box.appendChild(b);
+  });
+  $('#overlay').classList.remove('hidden');
+}
+function hideOverlay() { $('#overlay').classList.add('hidden'); }
+
+/* ---------------- chips (shots / plans) ---------------- */
+function buildChips() {
+  const inn = G.innings;
+  const shotBox = $('#shot-chips');
+  shotBox.innerHTML = '';
+  SHOTS.forEach(s => {
+    const c = document.createElement('button');
+    c.className = 'chip' + (G.shot === s.id ? ' sel' : '');
+    c.textContent = `${s.key} ${s.label}`;
+    c.onclick = () => { G.shot = s.id; sfx.tap(); buildChips(); };
+    shotBox.appendChild(c);
+  });
+  const delBox = $('#del-chips');
+  delBox.innerHTML = '';
+  DELIVERY_PLANS.forEach(d => {
+    const c = document.createElement('button');
+    c.className = 'chip' + (G.plan === d.id ? ' sel' : '');
+    c.textContent = d.label;
+    c.onclick = () => { if (G.phase === 'meter_line' || G.phase === 'meter_length') return; G.plan = d.id; sfx.tap(); buildChips(); };
+    delBox.appendChild(c);
+  });
+  $('#ctl-bat').classList.toggle('hidden', !inn || !inn.humanBats);
+  $('#ctl-bowl').classList.toggle('hidden', !inn || inn.humanBats);
+}
+
+/* ---------------- bowling meters ---------------- */
+function startMeters(now) {
+  // called before runup when human is bowling
+  G.phase = 'meter_line';
+  G.meterStart = now;
+  G.meterZone = rand(0.2, 0.8);
+  G.meterHalf = TIMING[S.difficulty].meterHalf;
+  G.sweepMs = S.difficulty === 'casual' ? 950 : S.difficulty === 'pro' ? 780 : 640;
+}
+function meterPos(now) {
+  const u = ((now - G.meterStart) / G.sweepMs) % 2;
+  return u < 1 ? u : 2 - u;
+}
+function lockMeter(now) {
+  const pos = meterPos(now);
+  const acc = clamp(1 - Math.abs(pos - G.meterZone) / G.meterHalf, 0, 1);
+  if (G.phase === 'meter_line') {
+    G.lineAcc = acc;
+    G.lineOff = (G.meterZone - 0.5) * 140 + (1 - acc) * 55 * (gauss() < 0 ? -1 : 1);
+    G.phase = 'meter_length';
+    G.meterStart = now;
+    G.meterZone = rand(0.25, 0.9); // maps to length
+    sfx.lock();
+    return;
+  }
+  if (G.phase === 'meter_length') {
+    G.lenAcc = acc;
+    const t = 0.32 + G.meterZone * 0.66;
+    const dev = (1 - acc) * 0.17 * (gauss() < 0 ? -1 : 1);
+    G.lenT = t + dev;
+    G.loose = G.lenT > 1.02;
+    sfx.lock();
+    G.phase = 'runup';
+    G.deadline = now + rand(520, 760);
+    G.bowlerY = 40;
+  }
+}
+function humanBowlingTap(now) {
+  if (!G) return;
+  ensureAudio();
+  if (G.phase === 'meter_line' || G.phase === 'meter_length') lockMeter(now);
+}
+
+/* ---------------- tick ---------------- */
+function tick(now) {
+  if (!G || G.paused) return;
+  // banner timeout
+  if (G.bannerUntil && now > G.bannerUntil) { $('#banner').classList.add('hidden'); G.bannerUntil = 0; }
+  // fielders drift home / chase
+  G.fielders.forEach(f => {
+    const dx = f.tx - f.x, dy = f.ty - f.y;
+    f.x += dx * 0.06; f.y += dy * 0.06;
+  });
+  switch (G.phase) {
+    case 'idle':
+      if (now >= G.deadline) {
+        if (G.innings && !G.innings.humanBats) startMeters(now);
+        else startBall(now);
+      }
+      break;
+    case 'runup':
+      G.bowlerY = 40 + (110 - 40) * clamp(1 - (G.deadline - now) / 640, 0, 1);
+      if (now >= G.deadline) launchBall(now);
+      break;
+    case 'flight': {
+      if (!G.innings.humanBats && G.aiSwingAt && !G.swung && now >= G.aiSwingAt) {
+        G.swung = true; // AI swings (err implied by aiSwingAt - hitTime)
+      }
+      if (G.swung && now >= G.hitTime + 30) {
+        G.lastShot = G.innings.humanBats ? (G.leaveIntent ? 'leave' : G.shot) : G.aiShot;
+        resolveAtPlane(now);
+      } else if (!G.swung && now >= G.hitTime + 120) {
+        // no swing: leave or beaten
+        G.lastShot = G.leaveIntent ? 'leave' : null;
+        if (G.innings.humanBats && !G.leaveIntent && G.shot === 'leave') G.lastShot = 'leave';
+        resolveAtPlane(now);
+      }
+      break;
+    }
+    case 'result':
+      if (now >= G.deadline) {
+        // showResult / inningsBreak switch screens and may leave phase as 'result';
+        // guard against re-entering after the match has ended
+        if (G.ended) break;
+        afterOutcome(now);
+      }
+      break;
+  }
+  // particles
+  G.particles = G.particles.filter(p => (p.life -= 0.02) > 0);
+  G.particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.vy += 0.15; });
+}
+
+/* ---------------- drawing ---------------- */
+const canvas = $('#cv'), ctx = canvas.getContext('2d');
+let renderScale = 1;
+function fitCanvas() {
+  const r = canvas.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.max(320, Math.round(r.width * dpr));
+  canvas.height = Math.max(200, Math.round(r.height * dpr));
+  renderScale = canvas.width / W;
+}
+window.addEventListener('resize', fitCanvas);
+
+/* ---------------- 3D broadcast camera ----------------
+   World: x = across the pitch (px units, 0 = centre line), y = along the pitch
+   (116 bowler end → 486 striker end), z = height above ground. The camera hovers
+   behind the bowler's end and slowly swings out to the sideline, TV-style.        */
+function camPos() {
+  const t = (performance.now() / 1000) * 0.02;
+  const az = -Math.PI / 2 + Math.sin(t) * 0.5; // sweep around the ground
+  const R = 620;
+  const cx = Math.cos(az) * R;
+  const cy = 300 + Math.sin(az) * R;
+  // look direction: from camera position toward the middle of the pitch
+  const lx = 0 - cx, ly = 300 - cy;
+  const len = Math.hypot(lx, ly) || 1;
+  return {
+    x: cx, y: cy, z: 240,
+    yaw: Math.atan2(ly / len, lx / len),
+    pitch: 0.5,
+    f: 560,
+  };
+}
+function worldToCam(wx, wy, wz, cam) {
+  // vector from camera to the point
+  const dx = wx - cam.x, dy = wy - cam.y, dz = wz - cam.z;
+  // yaw: cam.yaw is the direction the camera looks, in the x-y plane
+  const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+  const fwd = dx * cy + dy * sy;             // horizontal distance along look direction
+  const right = -dx * sy + dy * cy;          // horizontal distance to the right
+  // pitch: positive looks downward. Ground is below the camera (dz < 0), so use h = -dz.
+  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  const h = -dz;
+  const depth = fwd * cp + h * sp;
+  const up = h * cp - fwd * sp;
+  return { x: right, y: up, z: depth };
+}
+function project(wx, wy, wz, cam) {
+  const c = worldToCam(wx, wy, wz, cam);
+  if (c.z <= 8) return null;
+  const f = cam.f;
+  return { x: W / 2 + (c.x / c.z) * f, y: H / 2 - (c.y / c.z) * f, s: f / c.z, depth: c.z };
+}
+function drawScene3D(now) {
+  const cam = camPos();
+  const P = (x, y, z) => project(x, y, z, cam);
+  // sky
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, '#0a1626'); sky.addColorStop(0.5, '#14344e'); sky.addColorStop(1, '#0d3a24');
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+  // horizon glow
+  const hg = ctx.createRadialGradient(W / 2, H * 0.30, 30, W / 2, H * 0.30, 560);
+  hg.addColorStop(0, 'rgba(120,200,255,.14)'); hg.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = hg; ctx.fillRect(0, 0, W, H);
+  // ground: project the field ellipse as a polygon (works from any camera angle)
+  const ring = [];
+  for (let i = 0; i <= 72; i++) {
+    const a = (i / 72) * Math.PI * 2;
+    const p = P(Math.cos(a) * 470, 300 + Math.sin(a) * 295, 0);
+    if (p) ring.push(p);
+  }
+  if (ring.length > 2) {
+    const g = ctx.createRadialGradient(W / 2, H * 0.45, 40, W / 2, H * 0.45, 700);
+    g.addColorStop(0, '#156338'); g.addColorStop(1, '#0a2c1a');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(ring[0].x, ring[0].y);
+    ring.slice(1).forEach(c => ctx.lineTo(c.x, c.y));
+    ctx.closePath(); ctx.fill();
+  }
+  // boundary rope
+  ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 3;
+  ctx.beginPath();
+  let started = false;
+  for (let i = 0; i <= 72; i++) {
+    const a = (i / 72) * Math.PI * 2;
+    const p = P(Math.cos(a) * 452, 300 + Math.sin(a) * 278, 0);
+    if (!p) { started = false; continue; }
+    if (!started) { ctx.moveTo(p.x, p.y); started = true; } else ctx.lineTo(p.x, p.y);
+  }
+  ctx.stroke();
+  // 30-yard circle
+  ctx.strokeStyle = 'rgba(255,255,255,.3)'; ctx.lineWidth = 2; ctx.setLineDash([10, 10]);
+  ctx.beginPath(); started = false;
+  for (let i = 0; i <= 72; i++) {
+    const a = (i / 72) * Math.PI * 2;
+    const p = P(Math.cos(a) * 300, 300 + Math.sin(a) * 190, 0);
+    if (!p) { started = false; continue; }
+    if (!started) { ctx.moveTo(p.x, p.y); started = true; } else ctx.lineTo(p.x, p.y);
+  }
+  ctx.stroke(); ctx.setLineDash([]);
+  // pitch strip
+  const pc = [P(-40, 100, 0), P(40, 100, 0), P(40, 504, 0), P(-40, 504, 0)];
+  if (pc.every(Boolean)) {
+    const pg = ctx.createLinearGradient(pc[0].x, pc[0].y, pc[3].x, pc[3].y);
+    pg.addColorStop(0, '#d4b478'); pg.addColorStop(1, '#b8955a');
+    ctx.fillStyle = pg;
+    ctx.beginPath();
+    ctx.moveTo(pc[0].x, pc[0].y);
+    pc.slice(1).forEach(c => ctx.lineTo(c.x, c.y));
+    ctx.closePath(); ctx.fill();
+  }
+  // creases
+  ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 3;
+  [146, 452, 470].forEach(yy => {
+    const a = P(-40, yy, 0), b = P(40, yy, 0);
+    if (a && b) { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+  });
+  // stumps
+  drawStumps3D(P, 0, 116, false);
+  drawStumps3D(P, 0, 486, G && G.stumpsBroken);
+  return { cam, P };
+}
+function drawStumps3D(P, wx, wy, broken) {
+  ctx.strokeStyle = '#f3e9d2'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+  for (let i = -1; i <= 1; i++) {
+    const a = P(wx + i * 5, wy, 0), b = P(wx + i * 5, wy, 22);
+    if (a && b) { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+  }
+  if (broken) {
+    const a = P(wx - 8, wy, 20), b = P(wx + 14, wy + 10, 4);
+    if (a && b) { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+  }
+}
+function drawFig3D(P, wx, wy, color, r, isBatter) {
+  const base = P(wx, wy, 0), head = P(wx, wy, 30);
+  if (!base || !head) return;
+  // shadow
+  ctx.fillStyle = 'rgba(0,0,0,.3)';
+  ctx.beginPath(); ctx.ellipse(base.x, base.y, Math.max(0.5, r * base.s * 1.4), Math.max(0.5, r * base.s * 0.5), 0, 0, Math.PI * 2); ctx.fill();
+  // body
+  ctx.fillStyle = color;
+  const bodyH = Math.max(1, (base.y - head.y) / 2.2);
+  ctx.beginPath(); ctx.ellipse(base.x, (base.y + head.y) / 2, Math.max(0.5, r * base.s), bodyH, 0, 0, Math.PI * 2); ctx.fill();
+  // head
+  ctx.fillStyle = '#e8c9a0';
+  ctx.beginPath(); ctx.arc(head.x, head.y, Math.max(0.5, r * head.s * 0.55), 0, Math.PI * 2); ctx.fill();
+  if (isBatter) {
+    // bat
+    const b1 = P(wx + 8, wy + 6, 8), b2 = P(wx + 14, wy - 10, 26);
+    if (b1 && b2) {
+      ctx.strokeStyle = '#e8d9b0'; ctx.lineWidth = Math.max(2, 4 * b1.s); ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(b1.x, b1.y); ctx.lineTo(b2.x, b2.y); ctx.stroke();
+    }
+  }
+}
+function drawScene3DBall(now, scene) {
+  const { P } = scene;
+  // delivery ball: ballPos works in old screen space; map into world coords
+  if (G.phase === 'flight') {
+    const bp = ballPos(now);
+    if (bp) {
+      const height = bp.phase === 'b' ? Math.sin(bp.u * Math.PI) * 16 : 6;
+      const p = P(bp.x - PITCH_X, bp.y, height);
+      if (p) {
+        // pitch mark
+        if (bp.phase === 'b' && bp.u < 0.5) {
+          const m = P(G.del.px - PITCH_X, G.del.py, 0);
+          if (m) {
+            ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.arc(m.x, m.y, Math.max(2, 6 * m.s), 0, Math.PI * 2); ctx.stroke();
+          }
+        }
+        ctx.fillStyle = '#fff';
+        ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(2, 5 * p.s), 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#d33'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(1.2, 3 * p.s), 0.4, 2.4); ctx.stroke();
+      }
+    }
+  }
+  // hit ball
+  if (G.ballAnim && G.phase === 'result') {
+    const a = G.ballAnim;
+    const u = clamp((now - a.t0) / a.dur, 0, 1);
+    const x = a.x0 + (a.x1 - a.x0) * u;
+    const y = a.y0 + (a.y1 - a.y0) * u;
+    const h = Math.sin(u * Math.PI) * (a.fly ? 130 : a.kind === 'four' ? 10 : 40);
+    if (u >= 1) a.gone = a.fly;
+    if (!a.gone) {
+      const p = P(x - PITCH_X, y, h);
+      if (p) {
+        ctx.fillStyle = '#fff';
+        ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(2, 5 * p.s), 0, Math.PI * 2); ctx.fill();
+      }
+    } else if (u < 1.2) {
+      const p = P(a.x1 - PITCH_X, a.y1, 60);
+      if (p) {
+        ctx.fillStyle = 'rgba(255,255,255,' + (1 - (u - 1) / 0.2) * 0.6 + ')';
+        ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  }
+}
+function drawScene3DPlayers(scene) {
+  const { P } = scene;
+  const inn = G.innings;
+  const batColor = inn.bat.kit || inn.bat.color;
+  const bowlColor = inn.bowl.kit || inn.bowl.color;
+  // painter's algorithm: sort by depth from camera (far first)
+  const cam = scene.cam;
+  const depthOf = (wx, wy) => {
+    const c = worldToCam(wx, wy, 0, cam);
+    return c.z;
+  };
+  const items = [];
+  items.push({ d: depthOf(0, G.bowlerY), fn: () => drawFig3D(P, 0, G.bowlerY, bowlColor, 9, false) });
+  items.push({ d: depthOf(26, 150), fn: () => drawFig3D(P, 26, 150, batColor, 7, false) });
+  items.push({ d: depthOf(0, BAT_Y), fn: () => drawFig3D(P, 0, BAT_Y, batColor, 8, true) });
+  G.fielders.forEach(f => items.push({ d: depthOf(f.x - PITCH_X, f.y), fn: () => drawFig3D(P, f.x - PITCH_X, f.y, bowlColor, 5.5, false) }));
+  items.sort((a, b) => b.d - a.d);
+  items.forEach(it => it.fn());
+}
+
+function draw(now) {
+  if (!$('#screen-game').classList.contains('active')) return;
+  ctx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (G && S.camera === '3d') {
+    const scene = drawScene3D(now);
+    if (scene) {
+      drawScene3DPlayers(scene);
+      drawScene3DBall(now, scene);
+    }
+    drawUI(now);
+    drawParticles();
+    return;
+  }
+  drawField();
+  if (G) {
+    drawPlayers(now);
+    drawBall(now);
+    drawUI(now);
+  }
+  drawParticles();
+}
+function drawField() {
+  // grass
+  const g = ctx.createRadialGradient(W / 2, H / 2, 60, W / 2, H / 2, 520);
+  g.addColorStop(0, '#12522e'); g.addColorStop(1, '#0a2c1a');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // boundary rope
+  ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.ellipse(W / 2, H / 2, 452, 278, 0, 0, Math.PI * 2); ctx.stroke();
+  // 30-yard circle
+  ctx.strokeStyle = 'rgba(255,255,255,.28)'; ctx.lineWidth = 2; ctx.setLineDash([8, 8]);
+  ctx.beginPath(); ctx.ellipse(W / 2, H / 2, 300, 190, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.setLineDash([]);
+  // pitch
+  const pg = ctx.createLinearGradient(0, 90, 0, 510);
+  pg.addColorStop(0, '#caa96b'); pg.addColorStop(1, '#b8955a');
+  ctx.fillStyle = pg;
+  roundRect(PITCH_X - 40, 92, 80, 416, 8); ctx.fill();
+  // creases
+  ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 3;
+  line(PITCH_X - 40, 146, PITCH_X + 40, 146);
+  line(PITCH_X - 40, 452, PITCH_X + 40, 452);
+  line(PITCH_X - 40, 470, PITCH_X + 40, 470);
+  // stumps
+  drawStumps(PITCH_X, STUMP_BOWL_Y, false);
+  drawStumps(PITCH_X, STUMP_BAT_Y, G && G.stumpsBroken);
+}
+function drawStumps(x, y, broken) {
+  ctx.save();
+  ctx.translate(x, y);
+  if (broken) ctx.rotate(0.5);
+  ctx.fillStyle = '#f3e9d2';
+  for (let i = -1; i <= 1; i++) ctx.fillRect(i * 5 - 1.5, -8, 3, 16);
+  ctx.fillRect(-6, -11, 12, 3);
+  ctx.restore();
+}
+function drawPlayers(now) {
+  const inn = G.innings;
+  const batColor = inn.bat === S.human ? (inn.bat.kit || inn.bat.color) : (inn.bat.kit || inn.bat.color);
+  const bowlColor = inn.bowl === S.human ? (inn.bowl.kit || inn.bowl.color) : (inn.bowl.kit || inn.bowl.color);
+  // bowler
+  ctx.fillStyle = bowlColor;
+  circle(PITCH_X, G.bowlerY, 9);
+  // non-striker
+  ctx.fillStyle = batColor;
+  circle(PITCH_X + 26, 150, 7);
+  // striker
+  circle(PITCH_X, BAT_Y + 6, 8);
+  // bat
+  ctx.strokeStyle = '#e8d9b0'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+  line(PITCH_X + 8, BAT_Y + 2, PITCH_X + 16, BAT_Y - 14);
+  // fielders
+  ctx.fillStyle = inn.bowl.kit || inn.bowl.color;
+  G.fielders.forEach(f => circle(f.x, f.y, 5.5));
+}
+function ballPos(now) {
+  const d = G.del;
+  if (!d) return null;
+  const p = clamp((now - G.releaseTime) / (G.hitTime - G.releaseTime), 0, 1.15);
+  if (p <= 0.55) {
+    const u = p / 0.55;
+    return { x: RELEASE.x + (d.px - RELEASE.x) * u, y: RELEASE.y + (d.py - RELEASE.y) * u, phase: 'a', u };
+  }
+  const u = (p - 0.55) / 0.45;
+  const cx = (d.px + d.endX) / 2 + d.drift * 0.8;
+  const cy = (d.py + BAT_Y) / 2;
+  const x = (1 - u) * (1 - u) * d.px + 2 * (1 - u) * u * cx + u * u * d.endX;
+  const y = (1 - u) * (1 - u) * d.py + 2 * (1 - u) * u * cy + u * u * (BAT_Y - 6);
+  return { x, y, phase: 'b', u };
+}
+function drawBall(now) {
+  const inn = G.innings;
+  // delivery ball
+  if (G.phase === 'flight' || (G.phase === 'result' && G.ballAnim && !G.ballAnim.gone)) {
+    if (G.phase === 'flight') {
+      const bp = ballPos(now);
+      if (bp) {
+        // pitch mark after phase a
+        if (bp.phase === 'b' && bp.u < 0.5) {
+          ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(G.del.px, G.del.py, 6, 0, Math.PI * 2); ctx.stroke();
+        }
+        // shadow
+        ctx.fillStyle = 'rgba(0,0,0,.3)';
+        ctx.beginPath(); ctx.ellipse(bp.x + 3, bp.y + 5, 5, 2.5, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#fff';
+        circle(bp.x, bp.y, 5);
+        // seam
+        ctx.strokeStyle = '#d33'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(bp.x, bp.y, 3, 0.4, 2.4); ctx.stroke();
+      }
+    }
+  }
+  // hit ball
+  if (G.ballAnim && G.phase === 'result') {
+    const a = G.ballAnim;
+    const u = clamp((now - a.t0) / a.dur, 0, 1);
+    const x = a.x0 + (a.x1 - a.x0) * u;
+    const y = a.y0 + (a.y1 - a.y0) * u - Math.sin(u * Math.PI) * (a.fly ? 90 : a.kind === 'four' ? 8 : 30);
+    const r = a.fly ? 5 + Math.sin(u * Math.PI) * 4 : 5;
+    if (u >= 1) a.gone = a.fly; // six disappears over the rope
+    if (!a.gone) {
+      // trail
+      ctx.strokeStyle = 'rgba(255,255,255,.25)'; ctx.lineWidth = 2;
+      line(a.x0, a.y0, x, y);
+      ctx.fillStyle = '#fff';
+      circle(x, y, r);
+    } else if (u < 1.2) {
+      // fade six into stands
+      ctx.fillStyle = 'rgba(255,255,255,' + (1 - (u - 1) / 0.2) * 0.6 + ')';
+      circle(a.x1, a.y1, 4);
+    }
+  }
+}
+function drawUI(now) {
+  const inn = G.innings;
+  ctx.textAlign = 'center';
+  if (inn.humanBats && (G.phase === 'flight' || (G.phase === 'result' && now < G.hitTime + 400))) {
+    // timing bar
+    const T = TIMING[S.difficulty];
+    const x0 = 280, x1 = 680, y = 556, h = 20;
+    ctx.fillStyle = 'rgba(7,17,28,.8)';
+    roundRect(x0 - 6, y - 6, x1 - x0 + 12, h + 12, 10); ctx.fill();
+    ctx.fillStyle = '#16273a';
+    roundRect(x0, y, x1 - x0, h, 6); ctx.fill();
+    // green zone: from (1 - window/tFlight) to 1 of the bar
+    const span = (G.hitTime - G.releaseTime);
+    const zoneA = clamp(1 - T.window / span, 0, 1), zoneB = clamp(1 + T.perfect / span * 0.6, 0, 1.06);
+    ctx.fillStyle = 'rgba(215,254,67,.35)';
+    roundRect(x0 + zoneA * (x1 - x0), y, (zoneB - zoneA) * (x1 - x0), h, 6); ctx.fill();
+    ctx.fillStyle = 'rgba(215,254,67,.9)';
+    ctx.fillRect(x0 + (x1 - x0) - 2, y - 3, 3, h + 6); // perfect line at hit plane
+    // marker
+    const p = clamp((now - G.releaseTime) / span, 0, 1.12);
+    const mx = x0 + Math.min(p, 1.06) * (x1 - x0);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(mx - 2, y - 5, 4, h + 10);
+    ctx.fillStyle = '#8fa3b8'; ctx.font = '600 12px system-ui';
+    ctx.fillText('SWING WHEN THE MARKER HITS THE LIME LINE', W / 2, y + h + 20);
+  }
+  if (!inn.humanBats && (G.phase === 'meter_line' || G.phase === 'meter_length')) {
+    const isLine = G.phase === 'meter_line';
+    const x0 = 180, x1 = 780, y = isLine ? 250 : 300, h = 34;
+    ctx.fillStyle = 'rgba(7,17,28,.85)';
+    roundRect(x0 - 10, y - 34, x1 - x0 + 20, h + 66, 12); ctx.fill();
+    ctx.fillStyle = '#16273a';
+    roundRect(x0, y, x1 - x0, h, 8); ctx.fill();
+    // zone
+    const half = G.meterHalf;
+    ctx.fillStyle = 'rgba(215,254,67,.4)';
+    roundRect(x0 + clamp(G.meterZone - half, 0, 1) * (x1 - x0), y, half * 2 * (x1 - x0), h, 8); ctx.fill();
+    // labels
+    ctx.fillStyle = '#eef3f8'; ctx.font = '800 16px system-ui';
+    ctx.fillText(isLine ? 'LINE — tap / ENTER to lock' : 'LENGTH — tap / ENTER to lock', W / 2, y - 12);
+    if (!isLine) {
+      ctx.font = '700 12px system-ui'; ctx.fillStyle = '#8fa3b8';
+      ctx.fillText('SHORT', x0 + 40, y + h + 18);
+      ctx.fillText('GOOD', x0 + (x1 - x0) * 0.55, y + h + 18);
+      ctx.fillText('YORKER', x1 - 46, y + h + 18);
+      const zt = 0.32 + G.meterZone * 0.66;
+      ctx.fillStyle = '#d7fe43';
+      ctx.fillText(LEN_LABEL[lenClass(zt)] || '', x0 + G.meterZone * (x1 - x0), y + h + 34);
+    }
+    // marker
+    const pos = meterPos(now);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(x0 + pos * (x1 - x0) - 2.5, y - 6, 5, h + 12);
+  }
+  // delivery info
+  if (G.del && (G.phase === 'flight' || G.phase === 'result')) {
+    ctx.fillStyle = 'rgba(7,17,28,.7)';
+    roundRect(16, 14, 190, 30, 8); ctx.fill();
+    ctx.fillStyle = '#8fa3b8'; ctx.font = '700 13px ui-monospace, Consolas, monospace'; ctx.textAlign = 'left';
+    ctx.fillText(`${G.del.speedKph} kph · ${G.del.type.toUpperCase()} · ${LEN_LABEL[G.del.lengthClass] || G.del.lengthClass}`, 28, 34);
+    ctx.textAlign = 'center';
+  }
+}
+function drawParticles() {
+  if (!G) return;
+  G.particles.forEach(p => {
+    ctx.fillStyle = `rgba(243,233,210,${p.life})`;
+    ctx.fillRect(p.x, p.y, 3, 3);
+  });
+  if (G.stumpsBroken && G.particles.length < 12 && G.phase === 'result') {
+    for (let i = 0; i < 6; i++) G.particles.push({ x: PITCH_X + rand(-8, 8), y: STUMP_BAT_Y, vx: rand(-3, 3), vy: rand(-4, -1), life: 1 });
+  }
+}
+function circle(x, y, r) { ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); }
+function line(x1, y1, x2, y2) { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); }
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+/* ---------------- career stats & achievements integration ---------------- */
+function recordCareerInnings(inn) {
+  // human batting side
+  if (inn.humanBats) {
+    career.matches++;
+    inn.roster.forEach(p => {
+      if (p.balls === 0 && !p.out) return;
+      career.runs += p.runs;
+      career.balls += p.balls;
+      career.fours += p.fours;
+      career.sixes += p.sixes;
+      career.outs += p.out ? 1 : 0;
+      career.highest = Math.max(career.highest, p.runs);
+      if (p.runs >= 50 && p.runs < 100) career.fifties++;
+      if (p.runs >= 100) career.hundreds++;
+      if (p.out && p.runs === 0) career.ducks++;
+    });
+  }
+  // human bowling side
+  if (!inn.humanBats) {
+    const b = inn.bowlerStats['You'];
+    if (b) {
+      career.overs += b.balls / 6;
+      career.runsConceded += b.runs;
+      career.wickets += b.wkt;
+      career.bestBowling = Math.max(career.bestBowling, b.wkt);
+      if (b.wkt >= 5) career.wktHauls++;
+    }
+  }
+  saveCareer();
+}
+function recordMatchAchievements(humanWon, inn1, inn2) {
+  unlockAchievement('debut');
+  // The Wall: defended without losing a wicket
+  if (humanWon && inn1.humanBats && inn1.wkts === 0) unlockAchievement('wall');
+  // Goal Stand: won by 5 or fewer
+  if (humanWon) {
+    const margin = Math.abs(inn1.runs - inn2.runs);
+    if (margin <= 5 && margin > 0) unlockAchievement('defend');
+    // Cold Blooded: won a chase with 1 ball to spare
+    if (!inn1.humanBats && inn2.wkts < inn2.roster.length - 1) {
+      const ballsLeft = S.overs * 6 - inn2.legal;
+      if (ballsLeft === 1) unlockAchievement('chase');
+    }
+  }
+  saveCareer();
+}
+
+/* ---------------- result & scorecard ---------------- */
+function showResult() {
+  if (!G || !G.firstInnings || !G.innings) return; // match torn down mid-flight
+  G.ended = true;
+  const inn1 = G.firstInnings, inn2 = G.innings;
+  const total1 = inn1.runs, t2 = inn2.runs;
+  let title, sub;
+  const humanTotal = inn1.humanBats ? total1 : t2;
+  const aiTotal = inn1.humanBats ? t2 : total1;
+  if (humanTotal > aiTotal) {
+    const byWkts = !inn1.humanBats; // chased
+    title = 'YOU WIN!';
+    sub = byWkts
+      ? `${S.human.name} chased it down with ${10 - inn2.wkts} wickets in hand.`
+      : `${S.human.name} defended ${total1} — won by ${total1 - t2} runs.`;
+    sfx.win();
+  } else if (humanTotal < aiTotal) {
+    title = 'YOU LOSE';
+    sub = `${S.ai.name} win by ${10 - inn2.wkts} wickets.`;
+    sfx.lose();
+  } else {
+    title = 'TIE!';
+    sub = 'Scores level. Unbelievable scenes.';
+    sfx.win();
+  }
+  $('#result-title').textContent = title;
+  $('#result-sub').textContent = sub;
+  $('#scorecard').innerHTML = scorecardHTML();
+  const humanWon = humanTotal > aiTotal;
+  saveRecord(humanWon ? 'W' : humanTotal < aiTotal ? 'L' : 'T', humanTotal, inn1.humanBats ? inn1 : inn2);
+  recordCareerInnings(inn1);
+  recordCareerInnings(inn2);
+  recordMatchAchievements(humanWon, inn1, inn2);
+  // mode hook: tournament / season advance (hooks navigate to their own screens)
+  const hook = G.ctx && G.ctx.onEnd;
+  const mode = G.ctx && G.ctx.mode;
+  const hasNext = !!(hook && (mode === 'tournament' || mode === 'season'));
+  if (hook) hook(humanWon, inn1, inn2);
+  else showScreen('screen-result');
+  $('#btn-next-fixture').classList.toggle('hidden', !hasNext);
+}
+function scorecardHTML() {
+  const inns = [G.firstInnings, G.innings];
+  let h = '';
+  inns.forEach(inn => {
+    if (!inn) return;
+    const overs = `${Math.floor(inn.legal / 6)}.${inn.legal % 6}`;
+    h += `<h3 style="margin:4px 0 8px">${inn.bat.name} <span style="color:var(--dim);font-weight:600">${inn.runs}/${inn.wkts} (${overs} ov)${inn.target ? ' — chasing ' + inn.target : ''}</span></h3>`;
+    h += '<table><tr><th>Batter</th><th class="num">R</th><th class="num">B</th><th class="num">4s</th><th class="num">6s</th></tr>';
+    inn.roster.forEach(p => {
+      if (p.balls === 0 && !p.out && p !== inn.striker && p !== inn.nonstriker) return;
+      h += `<tr><td>${p.name}${p === inn.striker ? ' *' : ''}${p.out ? ' <span style="color:var(--dim)">' + p.out.split('!')[0] + '</span>' : ''}</td><td class="num">${p.runs}</td><td class="num">${p.balls}</td><td class="num">${p.fours}</td><td class="num">${p.sixes}</td></tr>`;
+    });
+    h += '</table><table style="margin-top:8px"><tr><th>Bowler</th><th class="num">O</th><th class="num">R</th><th class="num">W</th></tr>';
+    Object.entries(inn.bowlerStats).forEach(([name, b]) => {
+      h += `<tr><td>${name}</td><td class="num">${Math.floor(b.balls / 6)}.${b.balls % 6}</td><td class="num">${b.runs}</td><td class="num">${b.wkt}</td></tr>`;
+    });
+    h += '</table><div style="height:14px"></div>';
+  });
+  return h;
+}
+
+/* ---------------- tournaments ---------------- */
+const TOUR = {
+  state: null, // { teams, stage: 0..2, matches: [[...]], humanIdx }
+};
+function tourTeamName(t) { return t.name; }
+function simMatch(a, b) {
+  // simple strength-based simulation for AI-vs-AI bracket games
+  const sa = 45 + a.strength * 5, sb = 45 + b.strength * 5;
+  const pa = sa / (sa + sb);
+  const winA = Math.random() < pa + 0.08; // slight home edge for display order
+  return { winner: winA ? a : b, loser: winA ? b : a };
+}
+function startTournament() {
+  const others = TEAMS.filter(t => t !== S.human);
+  // shuffle and take 7
+  const field = [S.human, ...others.sort(() => Math.random() - 0.5).slice(0, 7)];
+  // seed 1v8, 2v7, 3v6, 4v5 by strength
+  const byStr = [...field].sort((a, b) => b.strength - a.strength);
+  const pairs = [[byStr[0], byStr[7]], [byStr[1], byStr[6]], [byStr[2], byStr[5]], [byStr[3], byStr[4]]];
+  const sf = pairs.map(([a, b], i) => ({ a, b, played: false, winner: null, human: a === S.human || b === S.human }));
+  TOUR.state = {
+    stage: 0,
+    sf,
+    final: null,
+    humanIdx: sf.findIndex(m => m.human),
+    done: false,
+  };
+  renderTournament();
+  showScreen('screen-tournament');
+}
+function renderTournament() {
+  const st = TOUR.state;
+  const names = ['Semifinal', 'Final', 'Champion'];
+  $('#tour-title').textContent = 'Cup — ' + (st.done ? 'Complete' : names[st.stage]);
+  $('#tour-round').textContent = st.done ? '' : `${st.stage === 0 ? 'Semifinals' : 'Final'}`;
+  const box = $('#bracket');
+  box.innerHTML = '';
+  // column 1: semis
+  const col1 = document.createElement('div');
+  col1.className = 'bracket-col';
+  col1.innerHTML = '<h4>Semifinal</h4>';
+  st.sf.forEach((m, i) => {
+    const d = document.createElement('div');
+    d.className = 'bracket-match' + (m.played ? ' done' : (i === st.humanIdx && !m.played ? ' live' : ''));
+    d.innerHTML = `<div class="bm-team ${m.played && m.winner === m.a ? 'winner' : m.played ? 'loser' : ''}"><span>${m.a.name}</span>${m.played ? `<span class="bm-score">${m.a === m.winner ? 'W' : 'L'}</span>` : ''}</div>
+      <div class="bm-team ${m.played && m.winner === m.b ? 'winner' : m.played ? 'loser' : ''}"><span>${m.b.name}</span>${m.played ? `<span class="bm-score">${m.b === m.winner ? 'W' : 'L'}</span>` : ''}</div>`;
+    col1.appendChild(d);
+  });
+  box.appendChild(col1);
+  // column 2: final
+  const col2 = document.createElement('div');
+  col2.className = 'bracket-col';
+  col2.innerHTML = '<h4>Final</h4>';
+  const fd = document.createElement('div');
+  const fin = st.final;
+  fd.className = 'bracket-match' + (fin && fin.played ? ' done' : fin && fin.human ? ' live' : '');
+  fd.innerHTML = fin
+    ? `<div class="bm-team ${fin.played && fin.winner === fin.a ? 'winner' : fin.played ? 'loser' : ''}"><span>${fin.a.name}</span>${fin.played ? `<span class="bm-score">${fin.a === fin.winner ? 'W' : 'L'}</span>` : ''}</div>
+       <div class="bm-team ${fin.played && fin.winner === fin.b ? 'winner' : fin.played ? 'loser' : ''}"><span>${fin.b.name}</span>${fin.played ? `<span class="bm-score">${fin.b === fin.winner ? 'W' : 'L'}</span>` : ''}</div>`
+    : '<div class="bm-team"><span style="color:var(--dim)">TBD</span></div><div class="bm-team"><span style="color:var(--dim)">TBD</span></div>';
+  col2.appendChild(fd);
+  box.appendChild(col2);
+  // column 3: champion
+  const col3 = document.createElement('div');
+  col3.className = 'bracket-col';
+  col3.innerHTML = '<h4>Champion</h4>';
+  const cd = document.createElement('div');
+  cd.className = 'bracket-match' + (st.done ? ' done' : '');
+  cd.innerHTML = `<div class="bm-team"><span style="color:${st.done ? 'var(--gold)' : 'var(--dim)'}">${st.done ? '🏆 ' + st.champion.name : '—'}</span></div>`;
+  col3.appendChild(cd);
+  box.appendChild(col3);
+  // next-match footer
+  const next = $('#tour-next');
+  const btn = $('#btn-play-next');
+  if (st.done) {
+    next.innerHTML = `<b>🏆 ${st.champion.name}</b> are champions.`;
+    btn.textContent = 'Back to menu';
+    btn.onclick = () => { sfx.tap(); showScreen('screen-menu'); };
+    btn.disabled = false;
+  } else if (st.stage === 0) {
+    const m = st.sf[st.humanIdx];
+    next.innerHTML = `Your semifinal: <b>${m.a.name}</b> vs <b>${m.b.name}</b>`;
+    btn.textContent = 'Play semifinal';
+    btn.disabled = false;
+    btn.onclick = () => { sfx.tap(); playTournamentMatch(st.humanIdx); };
+  } else {
+    const m = st.final;
+    next.innerHTML = `The final: <b>${m.a.name}</b> vs <b>${m.b.name}</b>`;
+    btn.textContent = m.human ? 'Play the final' : 'Simulate to the final';
+    btn.disabled = false;
+    btn.onclick = () => { sfx.tap(); playTournamentMatch(-1); };
+  }
+}
+function playTournamentMatch(humanIdx) {
+  const st = TOUR.state;
+  let match;
+  if (st.stage === 0) match = st.sf[humanIdx];
+  else match = st.final;
+  const humanIsIn = match.human;
+  if (humanIsIn) {
+    // play it for real
+    S.human = match.a === S.human ? match.a : match.b;
+    S.ai = match.a === S.human ? match.b : match.a;
+    S.first = 'toss';
+    G = null;
+    showScreen('screen-game');
+    startMatch();
+    if (!G) return; // startMatch deferred on toss overlay
+    G.ctx = {
+      mode: 'tournament',
+      onEnd: (humanWon) => {
+        match.played = true;
+        match.winner = humanWon ? S.human : S.ai;
+        advanceTournament();
+      },
+    };
+  } else {
+    // AI vs AI: simulate instantly
+    const r = simMatch(match.a, match.b);
+    match.played = true;
+    match.winner = r.winner;
+    advanceTournament();
+  }
+}
+function advanceTournament() {
+  const st = TOUR.state;
+  if (st.stage === 0) {
+    // all semis must be played; simulate the rest
+    st.sf.forEach((m, i) => {
+      if (!m.played) {
+        const r = simMatch(m.a, m.b);
+        m.played = true; m.winner = r.winner;
+      }
+    });
+    const winners = st.sf.map(m => m.winner);
+    st.final = { a: winners[0], b: winners[1], played: false, winner: null, human: winners[0] === S.human || winners[1] === S.human };
+    st.stage = 1;
+    renderTournament();
+    if (st.final.human) {
+      toast('You reached the final!', `Against ${st.final.a === S.human ? st.final.b.name : st.final.a.name}`);
+    }
+  } else if (st.stage === 1) {
+    st.champion = st.final.winner || (st.final.a === S.human ? S.human : st.final.b);
+    st.done = true;
+    if (st.champion === S.human) {
+      addTrophy('YORKER Cup', new Date().toISOString().slice(0, 10));
+      const tr = loadTrophies();
+      unlockAchievement('trophy1');
+      if (tr.length >= 3) unlockAchievement('trophy3');
+      toast('🏆 CHAMPIONS!', 'The York Cup is yours.');
+      sfx.win();
+    } else {
+      toast('Cup over', `${st.champion.name} lift the trophy.`);
+    }
+    renderTournament();
+  }
+  // always land on the bracket screen so the player sees the draw
+  showScreen('screen-tournament');
+}
+
+/* ---------------- season ---------------- */
+const SEASON = { state: null };
+function startSeason() {
+  const others = TEAMS.filter(t => t !== S.human);
+  const field = [S.human, ...others];
+  // round-robin: 7 opponents, one match each
+  const fixtures = field.slice(1).map((opp, i) => ({ week: i + 1, opp, played: false, result: null }));
+  SEASON.state = {
+    week: 1,
+    fixtures,
+    table: field.map(t => ({ team: t, p: 0, w: 0, l: 0, t: 0, pts: 0, rf: 0, ra: 0 })),
+    done: false,
+  };
+  window.__seasonTeam = S.human;
+  renderSeason();
+  showScreen('screen-season');
+}
+function renderSeason() {
+  const st = SEASON.state;
+  $('#season-title').textContent = st.done ? 'Season — Complete' : `Season — Week ${st.week} of ${st.fixtures.length}`;
+  $('#season-round').textContent = st.done ? '' : 'Every week is a real match';
+  // standings
+  const sorted = [...st.table].sort((a, b) => b.pts - a.pts || nrr(b) - nrr(a));
+  let h = '<h3>Standings</h3><table class="table"><tr><th>#</th><th>Team</th><th class="num">P</th><th class="num">W</th><th class="num">L</th><th class="num">T</th><th class="num">Pts</th><th class="num">NRR</th></tr>';
+  sorted.forEach((row, i) => {
+    const me = row.team === S.human;
+    h += `<tr class="${me ? 'me' : ''}"><td>${i + 1}</td><td>${row.team.name}</td><td class="num">${row.p}</td><td class="num">${row.w}</td><td class="num">${row.l}</td><td class="num">${row.t}</td><td class="num"><b>${row.pts}</b></td><td class="num">${nrr(row).toFixed(2)}</td></tr>`;
+  });
+  h += '</table>';
+  $('#standings').innerHTML = h;
+  // fixtures + leadboards
+  let f = '<h3>Fixtures</h3><table class="table"><tr><th>Wk</th><th>Opponent</th><th>Result</th></tr>';
+  st.fixtures.forEach(fx => {
+    f += `<tr class="${fx.week === st.week && !st.done ? 'me' : ''}"><td>${fx.week}</td><td>${fx.opp.name}</td><td>${fx.played ? fx.result : '—'}</td></tr>`;
+  });
+  f += '</table>';
+  // career leadboards (human team focus)
+  f += '<div class="leadboard"><h3>Your season</h3><table class="table"><tr><th></th><th class="num">Value</th></tr>' +
+    `<tr><td>Runs (career)</td><td class="num">${career.runs}</td></tr>` +
+    `<tr><td>Highest</td><td class="num">${career.highest}</td></tr>` +
+    `<tr><td>Wickets (career)</td><td class="num">${career.wickets}</td></tr>` +
+    `<tr><td>Fifties / Hundreds</td><td class="num">${career.fifties} / ${career.hundreds}</td></tr>` +
+    '</table></div>';
+  $('#season-fixtures').innerHTML = f;
+  // footer
+  const next = $('#season-next');
+  const btn = $('#btn-play-week');
+  if (st.done) {
+    const champ = sorted[0];
+    const meRow = st.table.find(r => r.team === S.human);
+    next.innerHTML = champ.team === S.human
+      ? `<b>🏆 Champions!</b> You top the table with ${meRow.pts} pts.`
+      : `${champ.team.name} win the league. You finished ${sorted.indexOf(meRow) + 1}${ordinal(sorted.indexOf(meRow) + 1)} with ${meRow.pts} pts.`;
+    btn.textContent = 'Back to menu';
+    btn.onclick = () => { sfx.tap(); showScreen('screen-menu'); };
+    btn.disabled = false;
+  } else {
+    const fx = st.fixtures[st.week - 1];
+    next.innerHTML = `Week ${st.week}: <b>${fx.opp.name}</b> (away)`;
+    btn.textContent = 'Play this week';
+    btn.disabled = false;
+    btn.onclick = () => { sfx.tap(); playSeasonWeek(); };
+  }
+}
+function ordinal(n) { const s = ['th', 'st', 'nd', 'rd'], v = n % 100; return s[(v - 20) % 10] || s[v] || s[0]; }
+function nrr(row) {
+  if (!row.p) return 0;
+  return (row.rf - row.ra) / row.p / 6; // rough per-over margin
+}
+function playSeasonWeek() {
+  const st = SEASON.state;
+  const fx = st.fixtures[st.week - 1];
+  S.human = window.__seasonTeam || TEAMS[0];
+  S.ai = fx.opp;
+  S.first = 'toss';
+  G = null;
+  showScreen('screen-game');
+  startMatch();
+  if (!G) return; // startMatch deferred on toss overlay
+  G.ctx = {
+    mode: 'season',
+    onEnd: (humanWon, inn1, inn2) => {
+      finishSeasonWeek(fx, humanWon, inn1, inn2);
+    },
+  };
+}
+function finishSeasonWeek(fx, humanWon, inn1, inn2) {
+  const st = SEASON.state;
+  const me = st.table.find(r => r.team === S.human);
+  const them = st.table.find(r => r.team === fx.opp);
+  const myRuns = inn1.humanBats ? inn1.runs : inn2.runs;
+  const theirRuns = inn1.humanBats ? inn2.runs : inn1.runs;
+  [me, them].forEach(r => { r.p++; });
+  me.rf += myRuns; me.ra += theirRuns;
+  them.rf += theirRuns; them.ra += myRuns;
+  if (myRuns > theirRuns) { me.w++; them.l++; me.pts += 2; fx.result = 'W'; }
+  else if (myRuns < theirRuns) { them.w++; me.l++; them.pts += 2; fx.result = 'L'; }
+  else { me.t++; them.t++; me.pts++; them.pts++; fx.result = 'T'; }
+  fx.played = true;
+  st.week++;
+  if (st.week > st.fixtures.length) {
+    st.done = true;
+    const sorted = [...st.table].sort((a, b) => b.pts - a.pts || nrr(b) - nrr(a));
+    if (sorted[0].team === S.human) {
+      addTrophy('Season League', new Date().toISOString().slice(0, 10));
+      unlockAchievement('season1');
+      toast('🏆 LEAGUE CHAMPIONS!', 'You topped the table.');
+      sfx.win();
+    }
+  } else {
+    toast(`Week ${st.week - 1}: ${fx.result}`, `Next up: ${st.fixtures[st.week - 1].opp.name}`);
+  }
+  renderSeason();
+  showScreen('screen-season');
+}
+
+/* ---------------- uniforms UI ---------------- */
+function renderKitUI() {
+  const box = $('#kit-grid');
+  if (!box) return;
+  box.innerHTML = '';
+  const target = $('#kit-team');
+  if (target) target.textContent = S.human ? S.human.name : 'Pick a team first';
+  TEAMS.forEach(t => {
+    const c = document.createElement('button');
+    c.className = 'team-card' + (S.human === t ? ' picked' : '');
+    c.style.display = 'flex'; c.style.alignItems = 'center'; c.style.gap = '10px';
+    c.innerHTML = `<span style="width:18px;height:18px;border-radius:50%;background:${t.kit};display:inline-block;border:2px solid rgba(255,255,255,.3)"></span><span class="t-name" style="font-size:14px">${t.name}</span>`;
+    c.onclick = () => { ensureAudio(); sfx.tap(); pickTeam(t); renderKitUI(); };
+    box.appendChild(c);
+  });
+}
+$on('#kit-team-sel', 'change', e => {
+  const t = TEAMS.find(x => x.short === e.target.value);
+  if (t) { S.human = t; renderKitUI(); }
+});
+
+/* ---------------- career mode ---------------- */
+const CAREER = { state: null };
+function newCareerPlayer() {
+  return {
+    name: 'You',
+    team: TEAMS[0],
+    season: 1,
+    matches: 0, runs: 0, balls: 0, wickets: 0,
+    highest: 0, fifties: 0, hundreds: 0,
+    morale: 70, form: 0,
+    salary: 40, // k per season
+    history: [], // per-season summary
+  };
+}
+function loadCareerState() {
+  try { return JSON.parse(localStorage.getItem('yorker.careerState.v1')) || null; } catch (e) { return null; }
+}
+function saveCareerState() {
+  try { localStorage.setItem('yorker.careerState.v1', JSON.stringify(CAREER.state)); } catch (e) { }
+}
+function startCareer() {
+  const saved = loadCareerState();
+  if (saved && saved.player) {
+    CAREER.state = saved;
+    // re-hydrate team references
+    CAREER.state.player.team = TEAMS.find(t => t.short === CAREER.state.player.teamShort) || TEAMS[0];
+    if (CAREER.state.offers) CAREER.state.offers.forEach(o => o.team = TEAMS.find(t => t.short === o.teamShort) || TEAMS[0]);
+  } else {
+    CAREER.state = {
+      player: newCareerPlayer(),
+      week: 1,
+      fixtures: makeCareerFixtures(TEAMS[0]),
+      offers: [],
+      done: false,
+    };
+    CAREER.state.player.teamShort = CAREER.state.player.team.short;
+  }
+  renderCareer();
+  showScreen('screen-career');
+}
+function makeCareerFixtures(team) {
+  const others = TEAMS.filter(t => t !== team);
+  return others.map((opp, i) => ({ week: i + 1, opp, played: false, result: null }));
+}
+function careerTeamRow() {
+  return CAREER.state.fixtures.find(f => f.week === CAREER.state.week) || null;
+}
+function renderCareer() {
+  const st = CAREER.state;
+  const p = st.player;
+  $('#career-title').textContent = st.done ? 'Career — Retired' : `Career — Season ${p.season}`;
+  $('#career-season').textContent = st.done ? '' : `Week ${st.week} of ${st.fixtures.length}`;
+  // player card
+  const sr = p.balls ? Math.round(p.runs / p.balls * 100) : 0;
+  let h = `<div class="career-card">
+    <h4>${p.name} <span style="color:var(--dim);font-weight:600">· ${p.team.name}</span></h4>
+    <div class="cc-row"><span>Season</span><b>${p.season}</b></div>
+    <div class="cc-row"><span>Salary</span><b>${p.salary}k / season</b></div>
+    <div class="cc-row"><span>Morale</span><b><span class="morale"><i style="width:${p.morale}%"></i></span> ${p.morale}</b></div>
+    <div class="cc-row"><span>Matches</span><b>${p.matches}</b></div>
+    <div class="cc-row"><span>Runs</span><b>${p.runs} (${p.balls} balls, SR ${sr})</b></div>
+    <div class="cc-row"><span>Highest</span><b>${p.highest}</b></div>
+    <div class="cc-row"><span>50s / 100s</span><b>${p.fifties} / ${p.hundreds}</b></div>
+    <div class="cc-row"><span>Wickets</span><b>${p.wickets}</b></div>
+  </div>`;
+  if (p.history.length) {
+    h += '<div class="career-card"><h4>Season history</h4>';
+    p.history.forEach(s => {
+      h += `<div class="cc-row"><span>S${s.season} · ${s.team}</span><b>${s.runs} runs · ${s.wickets} wkts · ${s.salary}k</b></div>`;
+    });
+    h += '</div>';
+  }
+  $('#career-player').innerHTML = h;
+  // offers
+  const ob = $('#career-offers');
+  if (st.offers.length) {
+    let oh = '<h3 style="margin:2px 0 8px;font-size:15px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em">Contract offers</h3>';
+    st.offers.forEach((o, i) => {
+      oh += `<div class="offer-card ${o.accepted ? 'accepted' : ''}">
+        <div class="oc-info">
+          <div class="oc-team">${o.team.name}</div>
+          <div class="oc-detail">${o.salary}k / season · ${o.reason}</div>
+        </div>
+        ${o.accepted ? '<span style="color:var(--lime);font-weight:800">Signed ✓</span>' :
+          `<button class="btn btn-primary" data-offer="${i}">Sign</button>
+           <button class="btn" data-reject="${i}">Reject</button>`}
+      </div>`;
+    });
+    ob.innerHTML = oh;
+    ob.querySelectorAll('[data-offer]').forEach(b => b.onclick = () => acceptOffer(+b.dataset.offer));
+    ob.querySelectorAll('[data-reject]').forEach(b => b.onclick = () => rejectOffer(+b.dataset.reject));
+  } else {
+    ob.innerHTML = '<div class="career-card"><h4>Transfers</h4><div class="cc-row"><span style="color:var(--dim)">No offers yet. Strong seasons attract interest from bigger teams — win matches and keep your morale high.</span></div></div>';
+  }
+  // footer
+  const next = $('#career-next');
+  const btn = $('#btn-career-play');
+  if (st.done) {
+    next.innerHTML = `<b>Career complete.</b> ${p.history.length} seasons, ${p.runs} career runs.`;
+    btn.textContent = 'New career';
+    btn.onclick = () => { sfx.tap(); localStorage.removeItem('yorker.careerState.v1'); startCareer(); };
+    btn.disabled = false;
+  } else {
+    const fx = careerTeamRow();
+    next.innerHTML = fx ? `Week ${st.week}: <b>${fx.opp.name}</b>` : 'Season over';
+    btn.textContent = 'Play next match';
+    btn.disabled = false;
+    btn.onclick = () => { sfx.tap(); playCareerMatch(); };
+  }
+}
+function generateOffers() {
+  const st = CAREER.state;
+  const p = st.player;
+  const avg = p.matches ? p.runs / p.matches : 0;
+  const winRate = st.fixtures.filter(f => f.played && f.result === 'W').length / Math.max(1, st.fixtures.filter(f => f.played).length);
+  st.offers = [];
+  // big teams interested if you're performing
+  const candidates = TEAMS.filter(t => t !== p.team && t.strength >= 4);
+  if ((avg > 30 || winRate > 0.5) && candidates.length && Math.random() < 0.75) {
+    const t = pick(candidates);
+    st.offers.push({
+      team: t, teamShort: t.short,
+      salary: 60 + t.strength * 15 + ri(0, 30),
+      reason: avg > 30 ? `Impressed by your ${Math.round(avg)} runs per match` : 'Want a proven winner',
+      accepted: false,
+    });
+  }
+  // smaller teams poach if morale is low
+  if (p.morale < 40) {
+    const small = TEAMS.filter(t => t !== p.team && t.strength <= 3);
+    if (small.length) {
+      const t = pick(small);
+      st.offers.push({
+        team: t, teamShort: t.short,
+        salary: 35 + t.strength * 10,
+        reason: 'A fresh start awaits',
+        accepted: false,
+      });
+    }
+  }
+}
+function acceptOffer(i) {
+  const st = CAREER.state;
+  const o = st.offers[i];
+  if (!o || o.accepted) return;
+  o.accepted = true;
+  st.player.team = o.team;
+  st.player.teamShort = o.team.short;
+  st.player.salary = o.salary;
+  st.player.morale = clamp(st.player.morale + 15, 0, 100);
+  toast('Signed for ' + o.team.name, `${o.salary}k per season`);
+  sfx.lock();
+  saveCareerState();
+  renderCareer();
+}
+function rejectOffer(i) {
+  const st = CAREER.state;
+  if (st.offers[i]) { st.offers[i].accepted = true; st.offers.splice(i, 1); }
+  sfx.tap();
+  saveCareerState();
+  renderCareer();
+}
+function playCareerMatch() {
+  const st = CAREER.state;
+  const fx = careerTeamRow();
+  if (!fx) return;
+  S.human = st.player.team;
+  S.ai = fx.opp;
+  S.first = 'toss';
+  G = null;
+  showScreen('screen-game');
+  startMatch();
+  if (!G) return;
+  G.ctx = {
+    mode: 'career',
+    onEnd: (humanWon, inn1, inn2) => finishCareerMatch(fx, humanWon, inn1, inn2),
+  };
+}
+function finishCareerMatch(fx, humanWon, inn1, inn2) {
+  const st = CAREER.state;
+  const p = st.player;
+  const humanInnings = inn1.humanBats ? inn1 : inn2;
+  // personal stats from the human team's batting innings
+  const batTeam = inn1.humanBats ? inn1.bat : inn2.bat;
+  if (batTeam === p.team) {
+    const roster = humanInnings.roster;
+    const yourBatting = roster[0]; // career player is always the opening batter for simplicity
+    p.matches++;
+    p.runs += yourBatting.runs;
+    p.balls += yourBatting.balls;
+    p.highest = Math.max(p.highest, yourBatting.runs);
+    if (yourBatting.runs >= 50 && yourBatting.runs < 100) p.fifties++;
+    if (yourBatting.runs >= 100) p.hundreds++;
+    // wickets as bowler if the human team bowled
+    const bowlInnings = inn1.humanBats ? inn2 : inn1;
+    if (bowlInnings.bowl === p.team) {
+      const you = bowlInnings.bowlerStats['You'];
+      if (you) p.wickets += you.wkt;
+    }
+    // morale & form
+    p.morale = clamp(p.morale + (humanWon ? 6 : -8) + (yourBatting.runs >= 30 ? 4 : 0), 5, 100);
+  }
+  fx.played = true;
+  fx.result = humanWon ? 'W' : 'L';
+  st.week++;
+  if (st.week > st.fixtures.length) {
+    // season over
+    const wins = st.fixtures.filter(f => f.result === 'W').length;
+    p.history.push({ season: p.season, team: p.team.name, runs: p.runs, wickets: p.wickets, salary: p.salary });
+    p.season++;
+    p.runs = 0; p.balls = 0; p.wickets = 0; p.matches = 0;
+    p.salary = Math.round(p.salary * (0.9 + wins * 0.06));
+    st.week = 1;
+    st.fixtures = makeCareerFixtures(p.team);
+    generateOffers();
+    if (p.season > 5) {
+      st.done = true;
+      toast('Career complete', `${p.history.length} seasons in the books.`);
+    } else {
+      toast(`Season ${p.season - 1} done`, `${wins} wins. ${st.offers.length ? 'You have contract offers!' : 'A new season awaits.'}`);
+    }
+  }
+  saveCareerState();
+  renderCareer();
+  showScreen('screen-career');
+}
+
+/* ---------------- online play (room-code co-op) ---------------- */
+const ONLINE = {
+  active: false, role: null, code: null,
+  peer: null, // BroadcastChannel
+  state: null,
+};
+function onlineChannel(code) {
+  if (typeof BroadcastChannel === 'undefined') return null;
+  try { return new BroadcastChannel('yorker-room-' + code.toUpperCase()); } catch (e) { return null; }
+}
+function onlineCreate() {
+  if (typeof BroadcastChannel === 'undefined') {
+    $('#online-status').innerHTML = '<span class="status-dot off"></span>This browser does not support online rooms.';
+    return;
+  }
+  const chars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  let code = '';
+  for (let i = 0; i < 6; i++) code += chars[ri(0, chars.length - 1)];
+  ONLINE.code = code;
+  ONLINE.role = 'host';
+  ONLINE.peer = onlineChannel(code);
+  if (!ONLINE.peer) { $('#online-status').innerHTML = '<span class="status-dot off"></span>Could not open a room channel.'; return; }
+  ONLINE.peer.onmessage = e => onlineMessage(e.data);
+  $('#online-status').innerHTML =
+    `<span class="status-dot wait"></span>Room <b>${code}</b> open. Share the code with a friend — waiting for them to join…`;
+  toast('Room created', 'Code: ' + code);
+}
+function onlineJoin() {
+  const input = $('#online-code-input');
+  const code = (input && input.value || '').trim().toUpperCase();
+  if (code.length !== 6) { $('#online-status').innerHTML = '<span class="status-dot off"></span>Enter the 6-character room code.'; return; }
+  if (typeof BroadcastChannel === 'undefined') { $('#online-status').innerHTML = '<span class="status-dot off"></span>This browser does not support online rooms.'; return; }
+  ONLINE.code = code;
+  ONLINE.role = 'guest';
+  ONLINE.peer = onlineChannel(code);
+  if (!ONLINE.peer) { $('#online-status').innerHTML = '<span class="status-dot off"></span>Could not join that room.'; return; }
+  ONLINE.peer.onmessage = e => onlineMessage(e.data);
+  ONLINE.peer.postMessage({ t: 'hello' });
+  $('#online-status').innerHTML = `<span class="status-dot wait"></span>Joining room <b>${code}</b>…`;
+}
+function onlineMessage(m) {
+  if (!m || !m.t) return;
+  if (m.t === 'hello' && ONLINE.role === 'host') {
+    ONLINE.peer.postMessage({ t: 'welcome', host: S.human ? S.human.short : null });
+    $('#online-status').innerHTML = `<span class="status-dot on"></span>Friend joined room <b>${ONLINE.code}</b>. Starting match…`;
+    setTimeout(() => startOnlineMatch(), 600);
+  }
+  if (m.t === 'welcome' && ONLINE.role === 'guest') {
+    $('#online-status').innerHTML = `<span class="status-dot on"></span>Connected to room <b>${ONLINE.code}</b>. Match starting…`;
+    setTimeout(() => startOnlineMatch(), 600);
+  }
+  if (m.t === 'ball') onlineApplyBall(m);
+  if (m.t === 'end') { ONLINE.active = false; toast('Match over', 'Thanks for playing online!'); }
+}
+function startOnlineMatch() {
+  $('#online-modal').classList.add('hidden');
+  ONLINE.active = true;
+  // host bats first, guest bowls; teams: host picks their team, guest gets the next
+  const hostTeam = S.human || TEAMS[0];
+  const guestTeam = TEAMS.find(t => t !== hostTeam) || TEAMS[1];
+  S.human = ONLINE.role === 'host' ? hostTeam : guestTeam;
+  S.ai = ONLINE.role === 'host' ? guestTeam : hostTeam;
+  S.first = ONLINE.role === 'host' ? 'bat' : 'bowl';
+  G = null;
+  showScreen('screen-game');
+  startMatch();
+  if (G) G.ctx = { mode: 'online', onEnd: () => { if (ONLINE.peer) ONLINE.peer.postMessage({ t: 'end' }); } };
+  toast('Online match', ONLINE.role === 'host' ? 'You bat first.' : 'You bowl first.');
+}
+function onlineApplyBall(m) {
+  // guest receives the host's ball outcome and replays it locally
+  if (!G || !G.innings) return;
+  if (m.t === 'ball') {
+    pushComm('Opponent: ' + (m.text || 'a ball'));
+  }
+}
+
+/* ---------------- records ---------------- */
+function loadRecord() {
+  try { return JSON.parse(localStorage.getItem('yorker.record.v1')) || {}; } catch (e) { return {}; }
+}
+function saveRecord(res, humanTotal, battingInnings) {
+  const r = loadRecord();
+  r.matches = (r.matches || 0) + 1;
+  r[res === 'W' ? 'wins' : res === 'L' ? 'losses' : 'ties'] = (r[res === 'W' ? 'wins' : res === 'L' ? 'losses' : 'ties'] || 0) + 1;
+  r.bestTotal = Math.max(r.bestTotal || 0, humanTotal);
+  if (res === 'W') { r.streak = (r.streak || 0) + 1; r.bestStreak = Math.max(r.bestStreak || 0, r.streak); }
+  else if (res === 'L') r.streak = 0;
+  try { localStorage.setItem('yorker.record.v1', JSON.stringify(r)); } catch (e) { }
+}
+function showRecord() {
+  const r = loadRecord();
+  const tr = loadTrophies();
+  const ach = loadAchievements();
+  const unlocked = ACHIEVEMENTS.filter(a => ach[a.id]).length;
+  let h = r.matches
+    ? `<p><b>${r.matches}</b> matches — <b style="color:var(--lime)">${r.wins || 0}W</b> / <b style="color:var(--red)">${r.losses || 0}L</b> / ${r.ties || 0}T</p>
+       <p>Best total: <b>${r.bestTotal || 0}</b></p>
+       <p>Current streak: <b>${r.streak || 0}</b> · Best streak: <b>${r.bestStreak || 0}</b></p>`
+    : '<p>No matches yet. Go play one!</p>';
+  h += `<h3 style="margin:14px 0 6px">Career</h3>
+    <p>Runs: <b>${career.runs}</b> (${career.balls} balls, SR ${career.balls ? Math.round(career.runs / career.balls * 100) : 0}) · Highest: <b>${career.highest}</b></p>
+    <p>50s: <b>${career.fifties}</b> · 100s: <b>${career.hundreds}</b> · Ducks: <b>${career.ducks}</b></p>
+    <p>Wickets: <b>${career.wickets}</b> in <b>${career.overs.toFixed(1)}</b> overs · Economy: <b>${career.overs ? (career.runsConceded / career.overs).toFixed(1) : '—'}</b> · Best: <b>${career.bestBowling || 0}</b>${career.wktHauls ? ' · ' + career.wktHauls + ' five-fors' : ''}</p>`;
+  h += `<h3 style="margin:14px 0 6px">Trophies (${tr.length})</h3>`;
+  h += tr.length ? tr.map(t => `<p>🏆 ${t.name} <span style="color:var(--dim)">${t.date}</span></p>`).join('') : '<p style="color:var(--dim)">No silverware yet.</p>';
+  h += `<h3 style="margin:14px 0 6px">Achievements (${unlocked}/${ACHIEVEMENTS.length})</h3><div style="display:flex;flex-wrap:wrap;gap:6px">`;
+  ACHIEVEMENTS.forEach(a => {
+    const on = !!ach[a.id];
+    h += `<span class="chip ${on ? 'hot' : ''}" title="${a.desc}">${on ? '🏅' : '🔒'} ${a.name}</span>`;
+  });
+  h += '</div>';
+  $('#record-body').innerHTML = h;
+  $('#record-modal').classList.remove('hidden');
+}
+
+/* ---------------- screens & input ---------------- */
+function showScreen(id) {
+  document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === id));
+  if (id === 'screen-game') requestAnimationFrame(fitCanvas);
+}
+function primaryAction(now) {
+  if (!G || G.paused) return;
+  ensureAudio();
+  if (G.phase === 'flight' && G.innings.humanBats) humanSwing(now);
+  else if (!G.innings.humanBats) humanBowlingTap(now);
+  else if (G.phase === 'result') G.deadline = Math.min(G.deadline, now); // skip ahead
+}
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space') e.preventDefault();
+  const now = performance.now();
+  if (!$('#screen-game').classList.contains('active')) return;
+  if (e.code === 'Space' || e.code === 'Enter') primaryAction(now);
+  else if (e.code === 'KeyQ') humanLeave(now);
+  else if (/^Digit[1-7]$/.test(e.code) && G && G.innings && G.innings.humanBats) {
+    const i = +e.code.slice(5) - 1;
+    if (SHOTS[i]) { G.shot = SHOTS[i].id; sfx.tap(); buildChips(); }
+  }
+});
+canvas.addEventListener('pointerdown', e => { e.preventDefault(); primaryAction(performance.now()); });
+$on('#btn-swing', 'click', () => primaryAction(performance.now()));
+$on('#btn-leave', 'click', () => { ensureAudio(); humanLeave(performance.now()); });
+$on('#btn-sound', 'click', () => { soundOn = !soundOn; $('#btn-sound').textContent = soundOn ? '🔊' : '🔇'; if (soundOn) { ensureAudio(); sfx.tap(); } });
+$on('#btn-quit', 'click', () => {
+  if (!G) return;
+  G.paused = true;
+  overlay('Quit match?', 'This game will not be saved.', [
+    { label: 'Keep playing', cls: 'btn-primary', fn: () => { hideOverlay(); G.paused = false; } },
+    { label: 'Quit to menu', cls: '', fn: () => { hideOverlay(); G = null; showScreen('screen-menu'); } },
+  ]);
+});
+
+/* menu */
+$on('#sel-diff', 'change', e => S.difficulty = e.target.value);
+$on('#sel-format', 'change', e => S.overs = +e.target.value);
+$on('#sel-first', 'change', e => S.first = e.target.value);
+$on('#btn-play', 'click', () => { ensureAudio(); sfx.tap(); S.pickState = 0; renderTeamGrid(); showScreen('screen-teams'); });
+$on('#btn-back-menu', 'click', () => { sfx.tap(); showScreen('screen-menu'); });
+$on('#btn-tournament', 'click', () => {
+  ensureAudio(); sfx.tap();
+  if (!S.human) { S.pickState = 0; renderTeamGrid(); showScreen('screen-teams'); $('#pick-title').textContent = 'Pick your team for the Cup'; return; }
+  startTournament();
+});
+$on('#btn-career', 'click', () => { ensureAudio(); sfx.tap(); startCareer(); });
+$on('#btn-back-career', 'click', () => { sfx.tap(); showScreen('screen-menu'); });
+$on('#btn-online', 'click', () => { ensureAudio(); sfx.tap(); $('#online-modal').classList.remove('hidden'); $('#online-status').innerHTML = ''; });
+$on('#btn-online-close', 'click', () => $('#online-modal').classList.add('hidden'));
+$on('#btn-online-create', 'click', () => { ensureAudio(); sfx.tap(); onlineCreate(); });
+$on('#btn-online-join', 'click', () => { ensureAudio(); sfx.tap(); onlineJoin(); });
+$on('#btn-cam', 'click', () => {
+  ensureAudio(); sfx.tap();
+  S.camera = S.camera === '3d' ? 'top' : '3d';
+  $('#btn-cam').textContent = S.camera === '3d' ? '🎥 3D' : '🎥';
+  toast('Camera', S.camera === '3d' ? 'Broadcast 3D camera' : 'Top-down camera');
+});
+$on('#btn-season', 'click', () => {
+  ensureAudio(); sfx.tap();
+  if (!S.human) { S.pickState = 0; renderTeamGrid(); showScreen('screen-teams'); $('#pick-title').textContent = 'Pick your team for the Season'; return; }
+  startSeason();
+});
+$on('#btn-back-tour', 'click', () => { sfx.tap(); showScreen('screen-menu'); });
+$on('#btn-back-season', 'click', () => { sfx.tap(); showScreen('screen-menu'); });
+$on('#btn-help', 'click', () => { ensureAudio(); sfx.tap(); $('#help-modal').classList.remove('hidden'); });
+$on('#btn-help-close', 'click', () => $('#help-modal').classList.add('hidden'));
+$on('#btn-record', 'click', () => { ensureAudio(); sfx.tap(); showRecord(); });
+$on('#btn-record-close', 'click', () => $('#record-modal').classList.add('hidden'));
+$on('#btn-trophies', 'click', () => { ensureAudio(); sfx.tap(); showTrophies(); });
+$on('#btn-trophies-close', 'click', () => $('#trophies-modal').classList.add('hidden'));
+$on('#btn-drs', 'click', () => {
+  // manual DRS challenge when the umpire gives you out is handled via overlay;
+  // this button is informational/disabled outside that moment
+  ensureAudio(); sfx.tap();
+  toast('DRS', 'You get one review per innings — use it when the umpire gives you out.');
+});
+
+/* team grid */
+function renderTeamGrid() {
+  const grid = $('#team-grid');
+  grid.innerHTML = '';
+  TEAMS.forEach(t => {
+    const c = document.createElement('button');
+    c.className = 'team-card';
+    const mine = S.human === t, theirs = S.ai === t;
+    if (mine) c.classList.add('picked');
+    if (theirs) c.style.borderColor = t.color;
+    c.innerHTML = `<div class="t-name" style="color:${mine ? 'var(--lime)' : theirs ? t.color : ''}">${t.name}</div>
+      <div class="t-info">${t.city} · ${t.short}</div>
+      <div class="t-str">${'★'.repeat(t.strength)}${'☆'.repeat(5 - t.strength)}</div>`;
+    c.onclick = () => { ensureAudio(); sfx.tap(); pickTeam(t); };
+    grid.appendChild(c);
+  });
+  updatePickHead();
+  renderKitRow();
+}
+function pickTeam(t) {
+  if (S.pickState === 0) {
+    S.human = t; S.ai = null; S.pickState = 1;
+  } else {
+    if (S.ai === t) { S.ai = null; return; }
+    if (S.human === t) { S.human = null; S.pickState = 0; updatePickHead(); renderTeamGrid(); return; }
+    S.ai = t; S.pickState = 2;
+  }
+  updatePickHead(); renderTeamGrid();
+}
+function updatePickHead() {
+  $('#pick-title').textContent = S.pickState === 0 ? 'Choose your team' : S.pickState === 1 ? 'Now choose the opposition' : 'Match ready';
+  $('#pick-slot').textContent = S.human && S.ai ? `${S.human.short} vs ${S.ai.short}` : S.human ? `You: ${S.human.name}` : '';
+  $('#btn-start').disabled = !(S.human && S.ai);
+}
+$on('#btn-start', 'click', () => { if (S.human && S.ai) { sfx.tap(); startMatch(); } });
+
+/* result buttons */
+$on('#btn-rematch', 'click', () => { sfx.tap(); startMatch(); });
+$on('#btn-next-fixture', 'click', () => {
+  sfx.tap();
+  const hook = G && G.ctx;
+  if (hook && hook.mode === 'tournament') { renderTournament(); showScreen('screen-tournament'); }
+  else if (hook && hook.mode === 'season') { renderSeason(); showScreen('screen-season'); }
+  else showScreen('screen-menu');
+});
+$on('#btn-newmatch', 'click', () => { sfx.tap(); S.pickState = 0; S.human = null; S.ai = null; renderTeamGrid(); showScreen('screen-teams'); });
+$on('#btn-menu', 'click', () => { sfx.tap(); showScreen('screen-menu'); });
+
+/* ---------------- main loop ---------------- */
+let lastT = 0;
+function loop(now) {
+  requestAnimationFrame(loop);
+  if (now - lastT < 16) return; // ~60fps cap
+  lastT = now;
+  tick(now);
+  draw(now);
+}
+requestAnimationFrame(loop);
+fitCanvas();

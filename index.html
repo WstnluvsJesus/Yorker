@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#07111c">
+<title>YORKER — Free Cricket Game, Play Online</title>
+<meta name="description" content="Play fast, arcade cricket free in your browser. Time your shots, bowl express yorkers, chase totals and lift the trophy. No download, no sign-in.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏏</text></svg>">
+</head>
+<body>
+<div id="app">
+
+  <!-- ============ MAIN MENU ============ -->
+  <section id="screen-menu" class="screen active">
+    <div class="menu-wrap">
+      <div class="brand">
+        <h1 class="logo">YORKER</h1>
+        <p class="tagline">Arcade cricket. Time it. Hit it. Take the wicket.</p>
+      </div>
+
+      <div class="menu-options">
+        <label class="opt">
+          <span>Difficulty</span>
+          <select id="sel-diff">
+            <option value="casual">Casual — big timing window</option>
+            <option value="pro" selected>Pro — honest cricket</option>
+            <option value="legend">Legend — sharp customers</option>
+          </select>
+        </label>
+        <label class="opt">
+          <span>Match length</span>
+          <select id="sel-format">
+            <option value="5">Blitz — 5 overs</option>
+            <option value="10" selected>T10 — 10 overs</option>
+            <option value="20">T20 — 20 overs</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="menu-buttons">
+        <button id="btn-play" class="btn btn-primary">Play now</button>
+        <div class="menu-duo">
+          <button id="btn-tournament" class="btn">🏆 Tournament</button>
+          <button id="btn-season" class="btn">📅 Season</button>
+        </div>
+        <div class="menu-duo">
+          <button id="btn-career" class="btn">🌟 Career</button>
+          <button id="btn-online" class="btn">🌐 Online</button>
+        </div>
+        <div class="menu-duo">
+          <button id="btn-record" class="btn">My record</button>
+          <button id="btn-help" class="btn">How to play</button>
+        </div>
+      </div>
+
+      <p class="fineprint">Free. No download. Works on phone, tablet and computer.<br>Fictional teams and players. Real cricket feelings.</p>
+    </div>
+  </section>
+
+  <!-- ============ TEAM PICK ============ -->
+  <section id="screen-teams" class="screen">
+    <div class="pick-wrap">
+      <header class="pick-head">
+        <button id="btn-back-menu" class="btn btn-ghost">← Menu</button>
+        <h2 id="pick-title">Choose your team</h2>
+        <div class="pick-slot" id="pick-slot"></div>
+      </header>
+      <div id="team-grid" class="team-grid"></div>
+      <footer class="pick-foot">
+        <div id="kit-row" class="kit-row hidden">
+          <span class="kit-label">Kit</span>
+          <div id="kit-swatches" class="swatches"></div>
+        </div>
+        <label class="opt opt-inline">
+          <span>Start</span>
+          <select id="sel-first">
+            <option value="bat" selected>I bat first</option>
+            <option value="bowl">I bowl first</option>
+            <option value="toss">Toss for it</option>
+          </select>
+        </label>
+        <button id="btn-start" class="btn btn-primary" disabled>Start match</button>
+      </footer>
+    </div>
+  </section>
+
+  <!-- ============ TOURNAMENT ============ -->
+  <section id="screen-tournament" class="screen">
+    <div class="pick-wrap">
+      <header class="pick-head">
+        <button id="btn-back-tour" class="btn btn-ghost">← Menu</button>
+        <h2 id="tour-title">Cup — Semifinal</h2>
+        <div class="pick-slot" id="tour-round"></div>
+      </header>
+      <div id="bracket" class="bracket"></div>
+      <footer class="pick-foot">
+        <div id="tour-next" class="tour-next"></div>
+        <button id="btn-play-next" class="btn btn-primary">Play next match</button>
+      </footer>
+    </div>
+  </section>
+
+  <!-- ============ SEASON ============ -->
+  <section id="screen-season" class="screen">
+    <div class="pick-wrap">
+      <header class="pick-head">
+        <button id="btn-back-season" class="btn btn-ghost">← Menu</button>
+        <h2 id="season-title">Season — Week 1</h2>
+        <div class="pick-slot" id="season-round"></div>
+      </header>
+      <div id="season-body" class="season-body">
+        <div id="standings"></div>
+        <div id="season-fixtures"></div>
+      </div>
+      <footer class="pick-foot">
+        <div id="season-next" class="tour-next"></div>
+        <button id="btn-play-week" class="btn btn-primary">Play this week</button>
+      </footer>
+    </div>
+  </section>
+
+  <!-- ============ CAREER ============ -->
+  <section id="screen-career" class="screen">
+    <div class="pick-wrap">
+      <header class="pick-head">
+        <button id="btn-back-career" class="btn btn-ghost">← Menu</button>
+        <h2 id="career-title">Career</h2>
+        <div class="pick-slot" id="career-season"></div>
+      </header>
+      <div id="career-body" class="season-body">
+        <div id="career-player"></div>
+        <div id="career-offers"></div>
+      </div>
+      <footer class="pick-foot">
+        <div id="career-next" class="tour-next"></div>
+        <button id="btn-career-play" class="btn btn-primary">Play next match</button>
+      </footer>
+    </div>
+  </section>
+
+  <!-- ============ GAME ============ -->
+  <section id="screen-game" class="screen">
+    <div id="game-wrap">
+      <div id="hud-top">
+        <div id="hud-left">
+          <span id="hud-team" class="hud-team">—</span>
+          <span id="hud-score" class="hud-score">0/0</span>
+          <span id="hud-overs" class="hud-overs">ov 0.0</span>
+        </div>
+        <div id="hud-right">
+          <span id="hud-need" class="hud-need"></span>
+          <button id="btn-cam" class="btn btn-mini" title="Camera">🎥</button>
+          <button id="btn-drs" class="btn btn-mini" title="DRS review (1 per innings)">📺 DRS</button>
+          <button id="btn-sound" class="btn btn-mini" title="Sound">🔊</button>
+          <button id="btn-quit" class="btn btn-mini" title="Quit to menu">✕</button>
+        </div>
+      </div>
+
+      <div id="stage">
+        <canvas id="cv" width="960" height="600"></canvas>
+
+        <div id="banner" class="hidden"></div>
+
+        <div id="overlay" class="hidden">
+          <div id="overlay-card">
+            <h3 id="overlay-title"></h3>
+            <div id="overlay-body"></div>
+            <div id="overlay-actions"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="hud-sub">
+        <span id="hud-batters"></span>
+        <span id="hud-form" class="form-meter" title="Batter form"><span class="form-label">FORM</span><span id="hud-form-bar" class="form-bar"><span id="hud-form-fill" class="form-fill"></span></span></span>
+        <span id="hud-chips" class="chips"></span>
+        <span id="hud-bowler"></span>
+      </div>
+
+      <div id="commentary" aria-live="polite"></div>
+
+      <div id="controls">
+        <div id="ctl-bat" class="ctl hidden">
+          <div id="shot-chips" class="chips chips-big"></div>
+          <div class="ctl-row">
+            <button id="btn-swing" class="btn btn-primary btn-big">SWING <small>SPACE</small></button>
+            <button id="btn-leave" class="btn btn-big">LEAVE <small>Q</small></button>
+          </div>
+        </div>
+        <div id="ctl-bowl" class="ctl hidden">
+          <div id="del-chips" class="chips chips-big"></div>
+          <div class="ctl-row">
+            <div id="meter-hint" class="meter-hint">Pick a delivery</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ RESULT ============ -->
+  <section id="screen-result" class="screen">
+    <div class="result-wrap">
+      <h2 id="result-title">—</h2>
+      <p id="result-sub" class="tagline"></p>
+      <div id="scorecard"></div>
+      <div class="menu-buttons">
+        <button id="btn-rematch" class="btn btn-primary">Rematch</button>
+        <button id="btn-next-fixture" class="btn hidden">Next fixture</button>
+        <button id="btn-newmatch" class="btn">New matchup</button>
+        <button id="btn-menu" class="btn">Menu</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ MODALS ============ -->
+  <div id="help-modal" class="modal hidden">
+    <div class="modal-card">
+      <h2>How to play</h2>
+      <div class="modal-body">
+        <h3>Batting</h3>
+        <p>The bowler runs in and the ball is released. Watch its <b>line</b> (where it pitches) and <b>length</b> (how full or short), pick a <b>shot</b>, then press <b>SWING</b> (or SPACE) the moment the ball reaches your bat. Time it perfectly for boundaries. Mistime it and the fielders will eat it.</p>
+        <ul>
+          <li><b>Drive</b> — rewards full balls. <b>Flick</b> — full balls on the legs.</li>
+          <li><b>Pull / Cut</b> — punish short and wide ones. <b>Uppercut</b> — the answer to bouncers.</li>
+          <li><b>Sweep</b> — scores off spin and slow balls, risky vs pace.</li>
+          <li><b>Slog</b> — huge reward, huge risk. <b>Leave</b> — skip the wide ones.</li>
+          <li>Keys <b>1–8</b> pick shots, <b>SPACE</b> swings, <b>Q</b> leaves.</li>
+          <li>Score runs to build <b>form</b> — a batter in form scores bigger. Get out and it resets.</li>
+        </ul>
+        <h3>Bowling</h3>
+        <p>Pick a delivery — <b>Fast</b>, <b>Swing</b>, <b>Spin</b>, <b>Bouncer</b> (head-high, invites the uppercut), <b>Slower ball</b> (deceptive off-cutter) or <b>Cutter</b> (skids or holds the pitch) — then lock the <b>line meter</b> and the <b>length meter</b> with TAP or ENTER. Land the marker in the middle of a zone to stay accurate — error drifts the ball away, and loose full tosses get smashed. Yorkers and swing are nasty when you nail them.</p>
+        <p>The AI batter <b>adapts</b>: if you keep bowling the same length, it starts punishing it. Mix up your plan and vary your line.</p>
+        <h3>DRS</h3>
+        <p>When you are out (or bowled) you can challenge with <b>📺 DRS</b> — one per innings, as the batter. Marginal calls get reversed; if you lose your review you stay out. The AI uses DRS too, so pick your moments.</p>
+        <h3>Tournament &amp; Season</h3>
+        <p><b>Tournament</b> is an eight-team knockout: semifinal, final, trophy. Win it to add to your trophy case. <b>Season</b> is a seven-week league against all seven rivals — every week is a real match you play, and the standings table tracks points, NRR and your run/wicket leadboards.</p>
+        <h3>Winning</h3>
+        <p>Two innings, highest total wins. Chasing? The needed rate is always on screen. Wickets, overs, everything else — honest cricket, arcade speed.</p>
+      </div>
+      <button id="btn-help-close" class="btn btn-primary">Got it</button>
+    </div>
+  </div>
+
+  <div id="record-modal" class="modal hidden">
+    <div class="modal-card">
+      <h2>My record</h2>
+      <div id="record-body" class="modal-body"></div>
+      <button id="btn-record-close" class="btn btn-primary">Close</button>
+    </div>
+  </div>
+
+  <div id="online-modal" class="modal hidden">
+    <div class="modal-card">
+      <h2>Online play</h2>
+      <div class="modal-body">
+        <p>YORKER online uses <b>room codes</b> — no account, no install. One player creates a room, the other joins with the code. Both play the same match in real time: the host bats, the visitor bowls, then you swap.</p>
+        <h3>How it works</h3>
+        <ul>
+          <li><b>Create room</b> — generates a 6-character code and waits for your friend.</li>
+          <li><b>Join room</b> — enter the code your friend gives you.</li>
+          <li>Rooms use a direct browser channel, so both players need the game open in two tabs or windows on this device (or two devices on the same network with a relay — see notes).</li>
+          <li>Rooms expire after 30 minutes of inactivity. If your friend disconnects, you can keep playing against the AI until they return.</li>
+        </ul>
+        <h3>Privacy</h3>
+        <p>Room codes are temporary and only known to the two of you. No personal data is stored — just match state while the room is open.</p>
+      </div>
+      <div class="online-lobby">
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <button id="btn-online-create" class="btn btn-primary">Create room</button>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+          <input id="online-code-input" maxlength="6" placeholder="CODE">
+          <button id="btn-online-join" class="btn">Join</button>
+        </div>
+        <div style="display:flex;gap:10px">
+          <button id="btn-online-close" class="btn btn-ghost" style="flex:1">Close</button>
+        </div>
+      </div>
+      <div id="online-status" style="margin-top:10px;color:var(--dim);font-size:14px"></div>
+    </div>
+  </div>
+
+  <div id="trophies-modal" class="modal hidden">
+    <div class="modal-card">
+      <h2>Trophy case</h2>
+      <div id="trophies-body" class="modal-body"></div>
+      <button id="btn-trophies-close" class="btn btn-primary">Close</button>
+    </div>
+  </div>
+
+  <div id="toasts" class="toasts"></div>
+
+</div>
+<script src="game.js"></script>
+</body>
+</html>
