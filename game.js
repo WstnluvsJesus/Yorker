@@ -312,8 +312,8 @@ function beginInnings(humanBatsFirst) {
   G.phase = 'idle';
   G.deadline = performance.now() + 900;
   pushComm(inn.humanBats
-    ? `First innings — ${inn.bat.name} batting. ${inn.bowl.name} to bowl.`
-    : `First innings — you are batting. ${inn.bowl.name}'s bowler on.`);
+    ? `First innings — you are batting. ${inn.bowl.name} to bowl.`
+    : `First innings — ${inn.bat.name} batting. You have the ball.`);
   updateHUD();
   buildChips();
 }
@@ -1027,18 +1027,22 @@ window.addEventListener('resize', fitCanvas);
    behind the bowler's end and slowly swings out to the sideline, TV-style.        */
 function camPos() {
   const t = (performance.now() / 1000) * 0.02;
-  const az = -Math.PI / 2 + Math.sin(t) * 0.5; // sweep around the ground
-  const R = 620;
+  // the camera always sits behind the side the human controls:
+  // batting -> behind the striker's end (you see your batter up close, bowler far away)
+  // bowling -> behind the bowler's end (your bowler runs in toward you, batter far away)
+  const humanBat = G && G.innings && G.innings.humanBats;
+  const base = humanBat ? Math.PI / 2 : -Math.PI / 2;
+  const az = base + Math.sin(t) * 0.42;
+  const R = 500;
   const cx = Math.cos(az) * R;
   const cy = 300 + Math.sin(az) * R;
-  // look direction: from camera position toward the middle of the pitch
-  const lx = 0 - cx, ly = 300 - cy;
+  const lx = 0 - cx, ly = (humanBat ? 360 : 300) - cy;
   const len = Math.hypot(lx, ly) || 1;
   return {
-    x: cx, y: cy, z: 240,
+    x: cx, y: cy, z: 200,
     yaw: Math.atan2(ly / len, lx / len),
-    pitch: 0.5,
-    f: 560,
+    pitch: 0.42,
+    f: 640,
   };
 }
 function worldToCam(wx, wy, wz, cam) {
@@ -1048,11 +1052,13 @@ function worldToCam(wx, wy, wz, cam) {
   const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
   const fwd = dx * cy + dy * sy;             // horizontal distance along look direction
   const right = -dx * sy + dy * cy;          // horizontal distance to the right
-  // pitch: positive looks downward. Ground is below the camera (dz < 0), so use h = -dz.
+  // camera pitches down by cam.pitch. h = height above the camera (positive = lower than camera? no):
+  // world z is up, so a point below the camera has dz negative; use height = -dz for "below".
+  // forward axis = (cos p, -sin p) in (fwd, up); up axis = (sin p, cos p).
   const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
-  const h = -dz;
-  const depth = fwd * cp + h * sp;
-  const up = h * cp - fwd * sp;
+  const below = -dz;                          // positive when the point is below the camera
+  const depth = fwd * cp + below * sp;
+  const up = fwd * sp - below * cp;
   return { x: right, y: up, z: depth };
 }
 function project(wx, wy, wz, cam) {
@@ -1060,6 +1066,102 @@ function project(wx, wy, wz, cam) {
   if (c.z <= 8) return null;
   const f = cam.f;
   return { x: W / 2 + (c.x / c.z) * f, y: H / 2 - (c.y / c.z) * f, s: f / c.z, depth: c.z };
+}
+/* ---------------- 3D stadium dressing ---------------- */
+let STADIUM = null;
+function buildStadium() {
+  if (STADIUM) return STADIUM;
+  const crowd = [], boards = [];
+  let seed = 1337;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  // stands: two arcs of crowd behind each straight boundary, plus a ring around the outfield
+  for (let i = 0; i < 260; i++) {
+    const a = rnd() * Math.PI * 2;
+    const tier = rnd() < 0.5 ? 0 : 1;
+    const rx = 520 + tier * 26 + rnd() * 14;
+    const ry = 330 + tier * 20 + rnd() * 12;
+    crowd.push({
+      x: Math.cos(a) * rx, y: 300 + Math.sin(a) * ry,
+      z: 6 + tier * 14 + rnd() * 6,
+      c: ['#e0533d', '#2f9ddb', '#e8a33d', '#c9c2b4', '#7b5cff', '#2fbf71', '#f3f6f8'][Math.floor(rnd() * 7)],
+    });
+  }
+  // advertising boards flanking the boundary (sight-screen ends kept clear)
+  const boardCols = ['#0e1c2c', '#7b5cff', '#2f9ddb', '#e0533d', '#2fbf71'];
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2 + 0.15;
+    if (Math.abs(Math.sin(a)) > 0.82) continue; // keep behind-the-stumps sight screens clear
+    const bx = Math.cos(a) * 490, by = 300 + Math.sin(a) * 315;
+    boards.push({ x: bx, y: by, col: boardCols[i % boardCols.length], a });
+  }
+  STADIUM = { crowd, boards };
+  return STADIUM;
+}
+function drawGround3D(now, P) {
+  // mowing stripes: 8 bands across the outfield, clipped to the field ellipse
+  const ring = [];
+  for (let i = 0; i <= 72; i++) {
+    const a = (i / 72) * Math.PI * 2;
+    const p = P(Math.cos(a) * 470, 300 + Math.sin(a) * 295, 0);
+    if (p) ring.push(p);
+  }
+  if (ring.length < 3) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(ring[0].x, ring[0].y);
+  ring.slice(1).forEach(c => ctx.lineTo(c.x, c.y));
+  ctx.closePath();
+  const g = ctx.createRadialGradient(W / 2, H * 0.45, 40, W / 2, H * 0.45, 700);
+  g.addColorStop(0, '#156338'); g.addColorStop(1, '#0a2c1a');
+  ctx.fillStyle = g; ctx.fill();
+  ctx.clip();
+  // stripes along the pitch direction (world x bands)
+  for (let s = -4; s < 4; s++) {
+    if (s % 2 === 0) continue;
+    const x0 = s * 118, x1 = (s + 1) * 118;
+    const q = [P(x0, -120, 0), P(x1, -120, 0), P(x1, 720, 0), P(x0, 720, 0)];
+    if (!q.every(Boolean)) continue;
+    ctx.fillStyle = 'rgba(255,255,255,.035)';
+    ctx.beginPath(); ctx.moveTo(q[0].x, q[0].y); q.slice(1).forEach(c => ctx.lineTo(c.x, c.y)); ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+}
+function drawCrowd3D(now, P) {
+  const st = buildStadium();
+  // a dark stand backdrop band (annulus behind the rope)
+  ctx.strokeStyle = 'rgba(10,18,28,.85)'; ctx.lineWidth = 26;
+  ctx.beginPath();
+  let started = false;
+  for (let i = 0; i <= 64; i++) {
+    const a = (i / 64) * Math.PI * 2;
+    const p = P(Math.cos(a) * 540, 300 + Math.sin(a) * 345, 0);
+    if (!p) { started = false; continue; }
+    if (!started) { ctx.moveTo(p.x, p.y); started = true; } else ctx.lineTo(p.x, p.y);
+  }
+  ctx.stroke();
+  // crowd dots with tiny bobbing motion
+  const t = now * 0.004;
+  st.crowd.forEach((c, i) => {
+    const bob = Math.sin(t + i) * 1.5;
+    const p = P(c.x, c.y, c.z + bob);
+    if (!p) return;
+    const r = Math.max(1.1, 3.2 * p.s);
+    ctx.fillStyle = c.c;
+    ctx.globalAlpha = 0.9;
+    ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+  // advertising boards with tiny text blocks
+  st.boards.forEach((b, i) => {
+    const p0 = P(b.x, b.y, 0), p1 = P(b.x, b.y, 14);
+    if (!p0 || !p1) return;
+    const w = Math.max(14, 34 * p0.s);
+    const h = Math.max(3, p0.y - p1.y);
+    ctx.fillStyle = b.col;
+    ctx.fillRect(p0.x - w / 2, p1.y, w, h);
+    ctx.fillStyle = 'rgba(255,255,255,.75)';
+    ctx.fillRect(p0.x - w * 0.34, p1.y + h * 0.3, w * 0.68, Math.max(1, h * 0.22));
+  });
 }
 function drawScene3D(now) {
   const cam = camPos();
@@ -1072,22 +1174,10 @@ function drawScene3D(now) {
   const hg = ctx.createRadialGradient(W / 2, H * 0.30, 30, W / 2, H * 0.30, 560);
   hg.addColorStop(0, 'rgba(120,200,255,.14)'); hg.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = hg; ctx.fillRect(0, 0, W, H);
-  // ground: project the field ellipse as a polygon (works from any camera angle)
-  const ring = [];
-  for (let i = 0; i <= 72; i++) {
-    const a = (i / 72) * Math.PI * 2;
-    const p = P(Math.cos(a) * 470, 300 + Math.sin(a) * 295, 0);
-    if (p) ring.push(p);
-  }
-  if (ring.length > 2) {
-    const g = ctx.createRadialGradient(W / 2, H * 0.45, 40, W / 2, H * 0.45, 700);
-    g.addColorStop(0, '#156338'); g.addColorStop(1, '#0a2c1a');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.moveTo(ring[0].x, ring[0].y);
-    ring.slice(1).forEach(c => ctx.lineTo(c.x, c.y));
-    ctx.closePath(); ctx.fill();
-  }
+  // crowd + boards sit outside the rope, behind the ground
+  drawCrowd3D(now, P);
+  // striped ground
+  drawGround3D(now, P);
   // boundary rope
   ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 3;
   ctx.beginPath();
@@ -1109,7 +1199,7 @@ function drawScene3D(now) {
     if (!started) { ctx.moveTo(p.x, p.y); started = true; } else ctx.lineTo(p.x, p.y);
   }
   ctx.stroke(); ctx.setLineDash([]);
-  // pitch strip
+  // pitch strip with worn patch near the crease
   const pc = [P(-40, 100, 0), P(40, 100, 0), P(40, 504, 0), P(-40, 504, 0)];
   if (pc.every(Boolean)) {
     const pg = ctx.createLinearGradient(pc[0].x, pc[0].y, pc[3].x, pc[3].y);
@@ -1142,52 +1232,112 @@ function drawStumps3D(P, wx, wy, broken) {
     if (a && b) { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
   }
 }
-function drawFig3D(P, wx, wy, color, r, isBatter) {
-  const base = P(wx, wy, 0), head = P(wx, wy, 30);
-  if (!base || !head) return;
+function drawFig3D(P, wx, wy, color, r, isBatter, opts) {
+  opts = opts || {};
+  const base = P(wx, wy, 0), top = P(wx, wy, 50);
+  if (!base || !top) return;
+  const u = base.s; // screen px per world unit at this depth
+  const bx = base.x, by = base.y;
+  const ph = opts.phase || 0; // animation phase
+  const run = opts.running ? 1 : 0;
+  const swing = opts.swing || 0; // 0..1 batter swing progress
+  const kit = color;
+  const dark = '#16222f', skin = '#e8c9a0';
   // shadow
-  ctx.fillStyle = 'rgba(0,0,0,.3)';
-  ctx.beginPath(); ctx.ellipse(base.x, base.y, Math.max(0.5, r * base.s * 1.4), Math.max(0.5, r * base.s * 0.5), 0, 0, Math.PI * 2); ctx.fill();
-  // legs
-  const legSpread = r * base.s * 0.5;
-  ctx.strokeStyle = '#1b2a3d'; ctx.lineWidth = Math.max(1.5, r * base.s * 0.45); ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(base.x - legSpread, base.y); ctx.lineTo(base.x - legSpread * 0.4, base.y - (base.y - head.y) * 0.45); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(base.x + legSpread, base.y); ctx.lineTo(base.x + legSpread * 0.4, base.y - (base.y - head.y) * 0.45); ctx.stroke();
-  // torso (jersey)
-  ctx.fillStyle = color;
-  const torsoTop = head.y + (base.y - head.y) * 0.28;
-  const torsoBot = base.y - (base.y - head.y) * 0.42;
+  ctx.fillStyle = 'rgba(0,0,0,.32)';
+  ctx.beginPath(); ctx.ellipse(bx, by, Math.max(1, 11 * u), Math.max(0.5, 4.5 * u), 0, 0, Math.PI * 2); ctx.fill();
+  // stride offset for legs while running
+  const stride = run ? Math.sin(ph) * 6 : 0;
+  // --- legs (skin + socks + shoes) ---
+  const hipY = by - 16 * u;
+  const legs = [[-4.5, -stride], [4.5, stride]];
+  legs.forEach(([lx, st]) => {
+    const footX = bx + (lx + st * 0.6) * u, footY = by + Math.min(0, -Math.abs(st) * 0.25) * u * 0.4;
+    // leg
+    ctx.strokeStyle = skin; ctx.lineWidth = Math.max(1.5, 4.2 * u); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(bx + lx * u, hipY); ctx.lineTo(footX, footY - 3 * u); ctx.stroke();
+    // sock
+    ctx.strokeStyle = '#e9eef2'; ctx.lineWidth = Math.max(1.2, 3.8 * u);
+    ctx.beginPath(); ctx.moveTo((bx + lx * u + footX) / 2, (hipY + footY) / 2 + 2 * u); ctx.lineTo(footX, footY - 3 * u); ctx.stroke();
+    // shoe
+    ctx.fillStyle = dark;
+    ctx.beginPath(); ctx.ellipse(footX + (lx > 0 ? 1.2 : -1.2) * u, footY, 4.2 * u, 2.4 * u, 0, 0, Math.PI * 2); ctx.fill();
+  });
+  // --- shorts ---
+  ctx.fillStyle = dark;
+  const shortTop = hipY - 5 * u;
+  roundRectPath(bx - 8.5 * u, shortTop, 17 * u, 9 * u, 3 * u); ctx.fill();
+  // --- torso (jersey) ---
+  const shY = by - 33 * u;
+  ctx.fillStyle = kit;
   ctx.beginPath();
-  ctx.moveTo(base.x - r * base.s * 0.85, torsoBot);
-  ctx.lineTo(base.x - r * base.s * 0.6, torsoTop);
-  ctx.lineTo(base.x + r * base.s * 0.6, torsoTop);
-  ctx.lineTo(base.x + r * base.s * 0.85, torsoBot);
+  ctx.moveTo(bx - 9.5 * u, shortTop + 1 * u);
+  ctx.lineTo(bx - 8.5 * u, shY + 2 * u);
+  ctx.quadraticCurveTo(bx, shY - 1.5 * u, bx + 8.5 * u, shY + 2 * u);
+  ctx.lineTo(bx + 9.5 * u, shortTop + 1 * u);
   ctx.closePath(); ctx.fill();
-  // arms
-  ctx.strokeStyle = color; ctx.lineWidth = Math.max(1.5, r * base.s * 0.4);
-  const shoulderY = torsoTop + (torsoBot - torsoTop) * 0.15;
-  ctx.beginPath(); ctx.moveTo(base.x - r * base.s * 0.6, shoulderY); ctx.lineTo(base.x - r * base.s * 1.15, shoulderY + (torsoBot - torsoTop) * 0.55); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(base.x + r * base.s * 0.6, shoulderY); ctx.lineTo(base.x + r * base.s * 1.15, shoulderY + (torsoBot - torsoTop) * 0.55); ctx.stroke();
-  // head
-  ctx.fillStyle = '#e8c9a0';
-  ctx.beginPath(); ctx.arc(head.x, head.y, Math.max(0.5, r * head.s * 0.55), 0, Math.PI * 2); ctx.fill();
-  // helmet/hair cap
-  ctx.fillStyle = isBatter ? '#1b2a3d' : color;
-  ctx.beginPath(); ctx.arc(head.x, head.y - r * head.s * 0.12, Math.max(0.5, r * head.s * 0.55), Math.PI, Math.PI * 2); ctx.fill();
+  // jersey number patch
+  ctx.fillStyle = 'rgba(255,255,255,.85)';
+  ctx.fillRect(bx - 2.2 * u, shY + 8.5 * u, 4.4 * u, 3 * u);
+  // --- arms ---
+  const armSwing = run ? Math.sin(ph + Math.PI) * 5 : 0;
+  ctx.strokeStyle = kit; ctx.lineWidth = Math.max(1.6, 4.4 * u); ctx.lineCap = 'round';
   if (isBatter) {
-    // bat — angled down behind the off side
-    const b1 = P(wx + 8, wy + 6, 10), b2 = P(wx + 16, wy - 8, 30);
-    if (b1 && b2) {
-      ctx.strokeStyle = '#e8d9b0'; ctx.lineWidth = Math.max(2, 4 * b1.s); ctx.lineCap = 'round';
-      ctx.beginPath(); ctx.moveTo(b1.x, b1.y); ctx.lineTo(b2.x, b2.y); ctx.stroke();
-      // blade
-      const b3 = P(wx + 20, wy - 14, 34);
-      if (b3) {
-        ctx.strokeStyle = '#f3e9d2'; ctx.lineWidth = Math.max(3, 6 * b1.s);
-        ctx.beginPath(); ctx.moveTo(b2.x, b2.y); ctx.lineTo(b3.x, b3.y); ctx.stroke();
-      }
-    }
+    // both hands on the bat
+    const handY = by - 24 * u;
+    ctx.beginPath(); ctx.moveTo(bx - 8 * u, shY + 6 * u); ctx.lineTo(bx - 2.5 * u, handY); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(bx + 8 * u, shY + 6 * u); ctx.lineTo(bx + 2.5 * u, handY); ctx.stroke();
+  } else {
+    ctx.beginPath(); ctx.moveTo(bx - 8.5 * u, shY + 6 * u); ctx.lineTo(bx - 12.5 * u - armSwing * u, shY + 16 * u); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(bx + 8.5 * u, shY + 6 * u); ctx.lineTo(bx + 12.5 * u + armSwing * u, shY + 16 * u); ctx.stroke();
   }
+  // --- head ---
+  const headR = 8.2 * u;
+  const headX = bx, headY = by - 43 * u;
+  ctx.fillStyle = skin;
+  ctx.beginPath(); ctx.arc(headX, headY, headR, 0, Math.PI * 2); ctx.fill();
+  // helmet / cap (team colour for fielders, dark navy for batter)
+  const helmet = isBatter ? '#1b2a3d' : kit;
+  ctx.fillStyle = helmet;
+  ctx.beginPath(); ctx.arc(headX, headY - headR * 0.18, headR * 1.03, Math.PI * 1.03, Math.PI * 1.97); ctx.closePath(); ctx.fill();
+  // helmet brim
+  ctx.fillStyle = isBatter ? '#101a26' : 'rgba(0,0,0,.25)';
+  ctx.fillRect(headX - headR * 1.02, headY - headR * 0.24, headR * 2.04, Math.max(1, headR * 0.22));
+  // tiny face details
+  ctx.fillStyle = '#2b1c12';
+  ctx.beginPath(); ctx.arc(headX - headR * 0.32, headY + headR * 0.12, Math.max(0.6, headR * 0.09), 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(headX + headR * 0.32, headY + headR * 0.12, Math.max(0.6, headR * 0.09), 0, Math.PI * 2); ctx.fill();
+  // --- bat (batter only) ---
+  if (isBatter) {
+    const handX = bx + 2.5 * u, handY = by - 24 * u;
+    // swing rotates the bat from raised behind to through the line
+    const ang = -2.25 + swing * 2.5 + (opts.idle ? Math.sin(ph) * 0.05 : 0);
+    const L = 17 * u;
+    const tipX = handX + Math.cos(ang) * L, tipY = handY + Math.sin(ang) * L;
+    ctx.strokeStyle = '#e8d9b0'; ctx.lineWidth = Math.max(1.6, 3.2 * u); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(handX, handY); ctx.lineTo(tipX, tipY); ctx.stroke();
+    // blade
+    ctx.strokeStyle = '#f3e9d2'; ctx.lineWidth = Math.max(2.4, 6 * u);
+    ctx.beginPath(); ctx.moveTo(handX + Math.cos(ang) * L * 0.55, handY + Math.sin(ang) * L * 0.55); ctx.lineTo(tipX, tipY); ctx.stroke();
+    // hands
+    ctx.fillStyle = skin;
+    ctx.beginPath(); ctx.arc(handX, handY, Math.max(1, 2.6 * u), 0, Math.PI * 2); ctx.fill();
+  }
+}
+function roundRectPath(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function drawControlRing(P, wx, wy) {
+  const c = P(wx, wy, 0);
+  if (!c) return;
+  ctx.strokeStyle = 'rgba(215,254,67,.85)'; ctx.lineWidth = Math.max(1.5, 3 * c.s);
+  ctx.beginPath(); ctx.ellipse(c.x, c.y, Math.max(3, 13 * c.s), Math.max(2, 6 * c.s), 0, 0, Math.PI * 2); ctx.stroke();
 }
 function drawScene3DBall(now, scene) {
   const { P } = scene;
@@ -1236,22 +1386,32 @@ function drawScene3DBall(now, scene) {
     }
   }
 }
-function drawScene3DPlayers(scene) {
-  const { P } = scene;
+function drawScene3DPlayers(scene, now) {
+  const { P, cam } = scene;
   const inn = G.innings;
   const batColor = inn.bat.kit || inn.bat.color;
   const bowlColor = inn.bowl.kit || inn.bowl.color;
-  // painter's algorithm: sort by depth from camera (far first)
-  const cam = scene.cam;
-  const depthOf = (wx, wy) => {
-    const c = worldToCam(wx, wy, 0, cam);
-    return c.z;
-  };
+  const depthOf = (wx, wy) => worldToCam(wx, wy, 0, cam).z;
   const items = [];
-  items.push({ d: depthOf(0, G.bowlerY), fn: () => drawFig3D(P, 0, G.bowlerY, bowlColor, 9, false) });
-  items.push({ d: depthOf(26, 150), fn: () => drawFig3D(P, 26, 150, batColor, 7, false) });
-  items.push({ d: depthOf(0, BAT_Y), fn: () => drawFig3D(P, 0, BAT_Y, batColor, 8, true) });
-  G.fielders.forEach(f => items.push({ d: depthOf(f.x - PITCH_X, f.y), fn: () => drawFig3D(P, f.x - PITCH_X, f.y, bowlColor, 5.5, false) }));
+  // bowler: runs in during runup, gentle idle bob otherwise
+  const running = G.phase === 'runup' || (G.phase === 'flight' && now - G.releaseTime < 260);
+  const runPhase = running ? (now * 0.02) : (now * 0.004);
+  items.push({ d: depthOf(0, G.bowlerY), fn: () => drawFig3D(P, 0, G.bowlerY, bowlColor, 9, false, { running, phase: runPhase }) });
+  // non-striker
+  items.push({ d: depthOf(26, 150), fn: () => drawFig3D(P, 26, 150, batColor, 7, false, { phase: now * 0.004 }) });
+  // striker: swings the bat during the result phase (or while ball is in flight after a swing)
+  let swing = 0, swinging = false;
+  if (G.phase === 'result' && G.ballAnim) {
+    const t = (now - G.ballAnim.t0) / 380;
+    swing = clamp(t, 0, 1); swinging = t >= 0 && t < 1.6;
+  } else if (G.phase === 'flight' && G.swung) {
+    const t = (now - (G.hitTime - 140)) / 260;
+    swing = clamp(t, 0, 1); swinging = true;
+  }
+  items.push({ d: depthOf(0, BAT_Y), fn: () => drawFig3D(P, 0, BAT_Y, batColor, 8, true, { swing, phase: now * 0.004, idle: !swinging }) });
+  G.fielders.forEach(f => items.push({ d: depthOf(f.x - PITCH_X, f.y), fn: () => drawFig3D(P, f.x - PITCH_X, f.y, bowlColor, 5.5, false, { phase: now * 0.003 + f.x }) }));
+  // control ring under the striker when the human is batting
+  if (inn.humanBats) items.push({ d: depthOf(0, BAT_Y) + 1, fn: () => drawControlRing(P, 0, BAT_Y) });
   items.sort((a, b) => b.d - a.d);
   items.forEach(it => it.fn());
 }
@@ -1263,7 +1423,7 @@ function draw(now) {
   if (G && S.camera === '3d') {
     const scene = drawScene3D(now);
     if (scene) {
-      drawScene3DPlayers(scene);
+      drawScene3DPlayers(scene, now);
       drawScene3DBall(now, scene);
     }
     drawUI(now);
