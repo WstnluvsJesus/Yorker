@@ -335,8 +335,45 @@ const END_BOWLER = { x: 20, y: 148 };
 const KEEPER_POS = { x: 6, y: 520 };
 const SLIP_POS = { x: 42, y: 530 };
 const UMPIRE_POS = { x: 30, y: 92 };
+// fielding sets — the AI captain switches between these over by over
+const FIELD_SETS = {
+  attacking: [
+    [330, 170, 'point'], [640, 165, 'cover'], [450, 225, 'mid-off'], [515, 230, 'mid-on'],
+    [310, 320, 'square leg'], [655, 320, 'midwicket'], [310, 440, 'short fine'], [670, 440, 'deep cover'], [480, 120, 'straight'],
+  ],
+  balanced: FIELDER_SPOTS,
+  defensive: [
+    [190, 150, 'deep point'], [770, 150, 'deep cover'], [130, 300, 'deep square leg'], [830, 300, 'deep midwicket'],
+    [330, 490, 'long off'], [630, 490, 'long on'], [480, 120, 'straight'], [230, 430, 'fine leg'], [730, 430, 'third man'],
+  ],
+};
+function applyFieldSet(name) {
+  const set = FIELD_SETS[name] || FIELD_SETS.balanced;
+  if (!G) return;
+  G.fieldSet = name;
+  G.fielders.forEach((f, i) => {
+    const [x, y, nm] = set[i];
+    f.hx = x; f.hy = y; f.nm = nm;
+    // let them jog to the new positions (they'll snap at the next ball)
+  });
+}
+function chooseFieldSet() {
+  const inn = G.innings;
+  if (!inn || !inn.humanBats) return 'balanced'; // your own field
+  const st = inn.striker;
+  const oversLeft = S.overs - Math.floor(inn.legal / 6);
+  if (oversLeft <= 2) return 'defensive';           // death overs: protect the boundary
+  if (st.form >= 6 || st.runs >= 25) return 'defensive'; // batter going well: spread the field
+  if (st.balls <= 4) return 'attacking';           // new batter: catchers in
+  return 'balanced';
+}
 function makeFielders() {
   return FIELDER_SPOTS.map(([x, y, nm]) => ({ x, y, hx: x, hy: y, tx: x, ty: y, nm }));
+}
+// when a new over starts, the AI captain re-sets the field based on match state
+function resetFielders(inn) {
+  if (!G) return;
+  G.fielders.forEach(f => { f.x = f.hx; f.y = f.hy; f.tx = f.hx; f.ty = f.hy; });
 }
 function yOfT(t) { return 110 + t * (STUMP_BAT_Y - 110); }
 const RELEASE_Z = 52; // world px above ground at the bowler's hand (~2.7m)
@@ -377,14 +414,14 @@ function buildAIDelivery(inn) {
   return makeDelivery(type, t, lineOff, loose);
 }
 function makeDelivery(type, t, lineOff, loose) {
-  let speedKph, tFlight, drift;
+  let speedKph, tFlight, drift, swingX = 0;
   switch (type) {
-    case 'fast': speedKph = ri(138, 149); tFlight = 640; drift = gauss() * 6; break;
-    case 'swing': speedKph = ri(126, 140); tFlight = 700; drift = gauss() * 26; break;
-    case 'spin': speedKph = ri(82, 96); tFlight = 820; drift = gauss() * 30; break;
-    case 'bouncer': speedKph = ri(134, 146); tFlight = 650; drift = gauss() * 8; break;
-    case 'slower': speedKph = ri(96, 112); tFlight = 780; drift = gauss() * 10; break;
-    case 'cutter': speedKph = ri(112, 128); tFlight = 720; drift = gauss() * 20; break;
+    case 'fast': speedKph = ri(138, 149); tFlight = 640; drift = gauss() * 8; break;
+    case 'swing': speedKph = ri(126, 140); tFlight = 700; drift = gauss() * 8; swingX = gauss() * 26; break;
+    case 'spin': speedKph = ri(82, 96); tFlight = 820; drift = gauss() * 34; break;
+    case 'bouncer': speedKph = ri(134, 146); tFlight = 650; drift = gauss() * 7; break;
+    case 'slower': speedKph = ri(96, 112); tFlight = 780; drift = gauss() * 12; break;
+    case 'cutter': speedKph = ri(112, 128); tFlight = 720; drift = gauss() * 24; break;
     default: speedKph = ri(120, 140); tFlight = 700; drift = gauss() * 10;
   }
   // bouncers must be short-pitched to actually rise
@@ -404,7 +441,7 @@ function makeDelivery(type, t, lineOff, loose) {
   else if (lc === 'fulltoss') bounce = 0;
   return {
     type, speedKph, tFlight, t: clamp(t, 0.3, 1.1), loose,
-    lineOff, drift, px, py, endX, bounce,
+    lineOff, drift, swingX, px, py, endX, bounce,
     lengthClass: lc,
     hitsStumps,
     wide: Math.abs(endX - PITCH_X) > 62,
@@ -502,6 +539,14 @@ function startBall(now) {
   const inn = G.innings;
   G.swung = false; G.swingErr = null; G.leaveIntent = false;
   G.aiSwingAt = null; G.aiTempo = null; G.ballAnim = null; G.stumpsBroken = false;
+  // the AI captain re-sets the field at the start of each over
+  if (inn.humanBats && inn.legal % 6 === 0) {
+    const want = chooseFieldSet();
+    if (G.fieldSet !== want) {
+      applyFieldSet(want);
+      pushComm(`Field changes — ${want} field set.`);
+    }
+  }
   G.fielders.forEach(f => { f.x = f.hx; f.y = f.hy; f.tx = f.hx; f.ty = f.hy; });
   if (inn.humanBats) {
     // human batting: AI bowls
@@ -778,6 +823,17 @@ function applyOutcome(out, now) {
     if (best) { best.tx = ex; best.ty = ey; }
   }
 
+  // save a slow-motion replay for the big moments
+  if (out.kind === 'four' || out.kind === 'six' || out.kind === 'wicket') {
+    G.replay = {
+      kind: out.kind, x0: PITCH_X, y0: BAT_Y - 8, x1: ex, y1: ey,
+      fly, shot: G.lastShot || (inn.humanBats ? G.shot : G.aiShot),
+    };
+  } else {
+    G.replay = null;
+  }
+  G.replayDone = false;
+
   // strike rotation
   let swapped = false;
   if (out.kind === 'runs' && out.runs % 2 === 1) { swapStrike(); swapped = true; }
@@ -893,6 +949,14 @@ function afterOutcome(now) {
     }
     return;
   }
+  // TV-style slow-motion replay after boundaries and wickets (skippable with a tap)
+  if (G.replay && !G.replayDone) {
+    G.replayDone = true;
+    G.replayStart = now;
+    G.phase = 'replay';
+    G.deadline = now + 1700;
+    return;
+  }
   // chase pressure commentary
   if (inn.target) {
     const need = inn.target - inn.runs;
@@ -903,6 +967,17 @@ function afterOutcome(now) {
   }
   G.phase = 'idle';
   G.deadline = now + 650;
+}
+function finishReplay(now) {
+  G.replayDone = true;
+  const inn = G.innings;
+  if (inn && inn.target) {
+    const need = inn.target - inn.runs;
+    const ballsLeft = S.overs * 6 - inn.legal;
+    if (ballsLeft > 0 && need <= ballsLeft * 18 && Math.random() < 0.5) pushComm(`Required ${need} off ${ballsLeft}.`);
+  }
+  G.phase = 'idle';
+  G.deadline = now + 400;
 }
 function inningsBreak() {
   const inn = G.innings;
@@ -1114,6 +1189,9 @@ function tick(now) {
         if (G.ended) break;
         afterOutcome(now);
       }
+      break;
+    case 'replay':
+      if (now >= G.deadline) finishReplay(now);
       break;
   }
   // particles
@@ -1457,6 +1535,45 @@ function drawControlRing(P, wx, wy) {
   ctx.strokeStyle = 'rgba(215,254,67,.85)'; ctx.lineWidth = Math.max(1.5, 3 * c.s);
   ctx.beginPath(); ctx.ellipse(c.x, c.y, Math.max(3, 13 * c.s), Math.max(2, 6 * c.s), 0, 0, Math.PI * 2); ctx.stroke();
 }
+function drawReplayBall(now, P) {
+  if (G.phase !== 'replay' || !G.replay) return;
+  const a = G.replay;
+  // slow motion: 2.6x slower than the original hit animation
+  const dur = (a.kind === 'six' ? 1000 : a.kind === 'four' ? 900 : 620) * 2.4;
+  const u = clamp((now - G.replayStart) / dur, 0, 1);
+  const x = a.x0 + (a.x1 - a.x0) * u;
+  const y = a.y0 + (a.y1 - a.y0) * u;
+  let h;
+  if (a.fly) h = Math.sin(u * Math.PI) * 150 + u * 60;
+  else if (a.kind === 'four') h = 6 + Math.sin(u * Math.PI) * 8;
+  else if (a.kind === 'wicket' && a.x1 !== a.x0) h = Math.sin(u * Math.PI) * 85;
+  else h = 10;
+  const w = P ? P(x - PITCH_X, y, h) : null;
+  if (P && w) {
+    const sh = P(x - PITCH_X, y, 0);
+    if (sh) {
+      const k = clamp(1 - h / 160, 0.25, 1);
+      ctx.fillStyle = 'rgba(0,0,0,' + (0.25 * k) + ')';
+      ctx.beginPath(); ctx.ellipse(sh.x, sh.y, Math.max(1, 4 * sh.s * k), Math.max(0.6, 2 * sh.s * k), 0, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(w.x, w.y, Math.max(2, 5.5 * w.s), 0, Math.PI * 2); ctx.fill();
+  } else if (!P) {
+    // 2D top-down replay ball
+    const drop = a.fly ? Math.sin(u * Math.PI) * 90 : a.kind === 'four' ? Math.sin(u * Math.PI) * 8 : Math.sin(u * Math.PI) * 40;
+    ctx.strokeStyle = 'rgba(255,255,255,.18)'; ctx.lineWidth = 2;
+    line(a.x0, a.y0, x, y - drop);
+    ctx.fillStyle = '#fff';
+    circle(x, y - drop, a.fly ? 5 + Math.sin(u * Math.PI) * 4 : 5);
+  }
+  // REPLAY tag
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(7,17,28,.78)';
+  roundRect(W / 2 - 64, 16, 128, 28, 8); ctx.fill();
+  ctx.fillStyle = '#d7fe43'; ctx.font = '800 13px system-ui';
+  ctx.fillText('◉ REPLAY', W / 2, 35);
+  ctx.textAlign = 'center';
+}
 function drawScene3DBall(now, scene) {
   const { P } = scene;
   // delivery ball: ballPos works in old screen space; map into world coords
@@ -1546,6 +1663,9 @@ function drawScene3DPlayers(scene, now) {
   if (G.phase === 'result' && G.ballAnim) {
     const t = (now - G.ballAnim.t0) / 380;
     swing = clamp(t, 0, 1); swinging = t >= 0 && t < 1.6;
+  } else if (G.phase === 'replay' && G.replay) {
+    const t = (now - G.replayStart) / 900;
+    swing = clamp(t, 0, 1); swinging = t >= 0 && t < 1.3;
   } else if (G.phase === 'flight' && G.swung) {
     const t = (now - (G.hitTime - 140)) / 260;
     swing = clamp(t, 0, 1); swinging = true;
@@ -1600,7 +1720,7 @@ function draw(now) {
     const scene = drawScene3D(now);
     if (scene) {
       drawScene3DPlayers(scene, now);
-      drawScene3DBall(now, scene);
+      if (G.phase === 'replay') drawReplayBall(now, scene.P); else drawScene3DBall(now, scene);
     }
     drawUI(now);
     drawParticles();
@@ -1609,7 +1729,7 @@ function draw(now) {
   drawField();
   if (G) {
     drawPlayers(now);
-    drawBall(now);
+    if (G.phase === 'replay') drawReplayBall(now, null); else drawBall(now);
     drawUI(now);
   }
   drawParticles();
@@ -1681,11 +1801,14 @@ function ballPos(now) {
   const p = clamp((now - G.releaseTime) / (G.hitTime - G.releaseTime), 0, 1.15);
   if (p <= 0.55) {
     const u = p / 0.55;
-    return { x: RELEASE.x + (d.px - RELEASE.x) * u, y: RELEASE.y + (d.py - RELEASE.y) * u, phase: 'a', u };
+    // swing: lateral drift in the AIR before pitching (outswing/inswing), sin curve
+    const sw = (d.swingX || 0) * Math.sin(u * Math.PI);
+    return { x: RELEASE.x + (d.px - RELEASE.x) * u + sw, y: RELEASE.y + (d.py - RELEASE.y) * u, phase: 'a', u };
   }
   const u = (p - 0.55) / 0.45;
   const cx = (d.px + d.endX) / 2 + d.drift * 0.8;
   const cy = (d.py + BAT_Y) / 2;
+  // seam movement: after pitching the ball deviates off the deck by the drift
   const x = (1 - u) * (1 - u) * d.px + 2 * (1 - u) * u * cx + u * u * d.endX;
   const y = (1 - u) * (1 - u) * d.py + 2 * (1 - u) * u * cy + u * u * (BAT_Y - 6);
   return { x, y, phase: 'b', u };
@@ -2587,6 +2710,7 @@ function showScreen(id) {
 function primaryAction(now) {
   if (!G || G.paused) return;
   ensureAudio();
+  if (G.phase === 'replay') { finishReplay(now); return; } // tap to skip the replay
   if (G.phase === 'flight' && G.innings.humanBats) humanSwing(now);
   else if (!G.innings.humanBats) humanBowlingTap(now);
   else if (G.phase === 'result') G.deadline = Math.min(G.deadline, now); // skip ahead
