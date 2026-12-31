@@ -12,6 +12,12 @@ const pick = a => a[Math.floor(Math.random() * a.length)];
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
 
+/* ---------------- WebGL 3D Engine (Three.js) ----------------
+   The Three.js renderer is loaded by webgl-threejs-boot.js as an optional upgrade.
+   If it fails (offline, no WebGL), the game falls back to the 2D canvas renderer. */
+// (initialised in webglStart(), called by the boot script when Three.js is ready)
+let useWebGL = true; // user-facing toggle
+
 /* ---------------- audio ---------------- */
 let AC = null, soundOn = true;
 function ensureAudio() {
@@ -56,19 +62,47 @@ const sfx = {
   lose: () => { [392, 330, 262, 196].forEach((f, i) => tone(f, 0.2, 'sawtooth', 0.04, i * 0.16)); },
 };
 
-/* ---------------- teams ---------------- */
-const TEAMS = [
-  { name: 'Kingsbridge Royals', short: 'KGR', city: 'Kingsbridge', color: '#7b5cff', strength: 5 },
-  { name: 'Saltmarsh Sharks', short: 'SSH', city: 'Saltmarsh', color: '#2f9ddb', strength: 4 },
-  { name: 'Redgum Rulers', short: 'RRR', city: 'Redgum Plains', color: '#e0533d', strength: 4 },
-  { name: 'Harbour City Harriers', short: 'HCH', city: 'Harbour City', color: '#2fbf71', strength: 3 },
-  { name: 'Northern Nomads', short: 'NNM', city: 'Northgate', color: '#c9c2b4', strength: 3 },
-  { name: 'Copper Coast Comets', short: 'CCC', city: 'Copper Coast', color: '#e8a33d', strength: 2 },
-  { name: 'Willowmere Whalers', short: 'WWW', city: 'Willowmere', color: '#5cc8c2', strength: 2 },
-  { name: 'Stonfield Strikers', short: 'STS', city: 'Stonfield', color: '#d459a0', strength: 2 },
+/* ---------------- teams ----------------
+   24 clubs across three divisions (8 per division). Your season and cup run
+   are played inside your division, so every club has a real fixture list.   */
+const DIVISIONS = [
+  { id: 'premier', name: 'Premier Division', short: 'Premier' },
+  { id: 'championship', name: 'Championship', short: 'Championship' },
+  { id: 'league', name: 'League Division', short: 'League' },
 ];
-const FIRST = ['Arjun', 'Dev', 'Marcus', 'Liam', 'Kofi', 'Tomas', 'Ravi', 'Jamal', 'Otis', 'Peri', 'Sani', 'Alexi', 'Bo', 'Cyrus', 'Dunstan', 'Elji', 'Farid', 'GHAR', 'Hobi', 'Ines', 'Jonah', 'Kirk', 'Luca', 'Maddox', 'Nels', 'Oswin', 'Petar', 'Quill', 'Rasmus', 'Sven', 'Titan', 'Ugo', 'Viggo', 'Wes', 'Xander', 'Yves', 'Zeke'];
-const LAST = ['Abara', 'Bandari', 'Chalk', 'Duran', 'Echo', 'Fenwick', 'Grewal', 'Hollow', 'Ibsen', 'Jhaira', 'Kalu', 'Lindqvist', 'Moss', 'Nkosi', 'Oduya', 'Prater', 'Quane', 'Rasheed', 'Stodd', 'Tamaru', 'Ubald', 'Varga', 'Wolfe', 'Younus', 'Zara'];
+const TEAMS = [
+  // ---- Premier Division ----
+  { name: 'Kingsbridge Royals', short: 'KGR', city: 'Kingsbridge', color: '#7b5cff', strength: 5, division: 'premier' },
+  { name: 'Saltmarsh Sharks', short: 'SSH', city: 'Saltmarsh', color: '#2f9ddb', strength: 4, division: 'premier' },
+  { name: 'Redgum Rulers', short: 'RRR', city: 'Redgum Plains', color: '#e0533d', strength: 4, division: 'premier' },
+  { name: 'Harbour City Harriers', short: 'HCH', city: 'Harbour City', color: '#2fbf71', strength: 4, division: 'premier' },
+  { name: 'Goldengate Gladiators', short: 'GLD', city: 'Goldengate', color: '#f0a01e', strength: 5, division: 'premier' },
+  { name: 'Ironport Invincibles', short: 'IRI', city: 'Ironport', color: '#c94f3d', strength: 4, division: 'premier' },
+  { name: 'Silverpine Sentinels', short: 'SIL', city: 'Silverpine', color: '#9aa7b5', strength: 4, division: 'premier' },
+  { name: 'Blackwater Bandits', short: 'BLK', city: 'Blackwater', color: '#5c6f8a', strength: 4, division: 'premier' },
+  // ---- Championship ----
+  { name: 'Northern Nomads', short: 'NNM', city: 'Northgate', color: '#c9c2b4', strength: 3, division: 'championship' },
+  { name: 'Coral Bay Crushers', short: 'CBC', city: 'Coral Bay', color: '#ff7a6b', strength: 3, division: 'championship' },
+  { name: 'Highfield Howlers', short: 'HIF', city: 'Highfield', color: '#8e6bd8', strength: 3, division: 'championship' },
+  { name: 'Lakeside Lancers', short: 'LKL', city: 'Lakeside', color: '#3b82c4', strength: 3, division: 'championship' },
+  { name: 'Sandstone Scorpions', short: 'SND', city: 'Sandstone', color: '#d98c3a', strength: 3, division: 'championship' },
+  { name: 'Mistvale Marauders', short: 'MTV', city: 'Mistvale', color: '#6f8fa8', strength: 3, division: 'championship' },
+  { name: 'Thistledown Thunder', short: 'TDT', city: 'Thistledown', color: '#a3c94a', strength: 3, division: 'championship' },
+  { name: 'Copperfield Chargers', short: 'CPF', city: 'Copperfield', color: '#c05a2b', strength: 3, division: 'championship' },
+  // ---- League Division ----
+  { name: 'Copper Coast Comets', short: 'CCC', city: 'Copper Coast', color: '#e8a33d', strength: 2, division: 'league' },
+  { name: 'Willowmere Whalers', short: 'WWW', city: 'Willowmere', color: '#5cc8c2', strength: 2, division: 'league' },
+  { name: 'Stonfield Strikers', short: 'STS', city: 'Stonfield', color: '#d459a0', strength: 2, division: 'league' },
+  { name: 'Briarwood Badgers', short: 'BRW', city: 'Briarwood', color: '#8b5e3c', strength: 2, division: 'league' },
+  { name: 'Foxglove Foxes', short: 'FXG', city: 'Foxglove', color: '#e07b39', strength: 2, division: 'league' },
+  { name: 'Pebblebrook Pythons', short: 'PBP', city: 'Pebblebrook', color: '#6ba368', strength: 2, division: 'league' },
+  { name: 'Duskwood Dragons', short: 'DWD', city: 'Duskwood', color: '#b04ac9', strength: 1, division: 'league' },
+  { name: 'Emberlyn Eagles', short: 'EMB', city: 'Emberlyn', color: '#e6c34a', strength: 1, division: 'league' },
+];
+function divisionOf(team) { return DIVISIONS.find(d => d.id === team.division) || DIVISIONS[0]; }
+function teamsInDivision(team) { return TEAMS.filter(t => t.division === team.division); }
+const FIRST = ['Arjun', 'Dev', 'Marcus', 'Liam', 'Kofi', 'Tomas', 'Ravi', 'Jamal', 'Otis', 'Peri', 'Sani', 'Alexi', 'Bo', 'Cyrus', 'Dunstan', 'Elji', 'Farid', 'Ghar', 'Hobi', 'Ines', 'Jonah', 'Kirk', 'Luca', 'Maddox', 'Nels', 'Oswin', 'Petar', 'Quill', 'Rasmus', 'Sven', 'Titan', 'Ugo', 'Viggo', 'Wes', 'Xander', 'Yves', 'Zeke', 'Adeel', 'Bodhi', 'Cato', 'Dax', 'Emeka', 'Flynn', 'Gideon', 'Hari', 'Ivo', 'Jomo', 'Kiran', 'Lars', 'Milo', 'Nico', 'Omar', 'Pax', 'Rico', 'Soren', 'Tariq', 'Umar', 'Vihaan', 'Wiley', 'Yusuf', 'Zain', 'Arlo', 'Bram', 'Cruz', 'Dorian', 'Eli', 'Finn', 'Gray', 'Hugo', 'Ike', 'Jude'];
+const LAST = ['Abara', 'Bandari', 'Chalk', 'Duran', 'Echo', 'Fenwick', 'Grewal', 'Hollow', 'Ibsen', 'Jhaira', 'Kalu', 'Lindqvist', 'Moss', 'Nkosi', 'Oduya', 'Prater', 'Quane', 'Rasheed', 'Stodd', 'Tamaru', 'Ubald', 'Varga', 'Wolfe', 'Younus', 'Zara', 'Ashby', 'Bramwell', 'Castell', 'Dunmore', 'Ellery', 'Fairfax', 'Garrow', 'Huxley', 'Irvine', 'Jessop', 'Kettle', 'Larkin', 'Merrick', 'Norbury', 'Osprey', 'Pendle', 'Quillan', 'Redmayne', 'Selby', 'Trelawny', 'Underhill', 'Voss', 'Whitlock', 'Yarrow', 'Zephyr'];
 TEAMS.forEach((t, ti) => {
   t.roster = [];
   const used = new Set();
@@ -76,7 +110,7 @@ TEAMS.forEach((t, ti) => {
     const n = pick(FIRST) + ' ' + pick(LAST);
     if (used.has(n)) continue;
     used.add(n);
-    t.roster.push({ name: n, skill: clamp(45 + t.strength * 5 + ri(-4, 4), 30, 85) });
+    t.roster.push({ name: n, skill: clamp(42 + t.strength * 5.5 + ri(-4, 4), 28, 88) });
   }
 });
 
@@ -126,7 +160,10 @@ const S = {
   human: null, ai: null,
   first: 'bat',
   pickState: 0,
+  pickMode: 'exhibition', // 'exhibition' | 'tournament' | 'season' | 'career' | 'online'
   camera: 'top', // 'top' | '3d'
+  teamFilter: 'all',
+  teamSearch: '',
 };
 const TIMING = {
   casual: { window: 120, perfect: 45, meterHalf: 0.10, aiSigma: 170 },
@@ -1429,6 +1466,20 @@ function drawFig3D(P, wx, wy, color, r, isBatter, opts) {
   opts = opts || {};
   const base = P(wx, wy, 0), top = P(wx, wy, 50);
   if (!base || !top) return;
+
+  // When the Three.js renderer is ready, queue this figure for the WebGL pass and
+  // skip the 2D drawing entirely (the WebGL canvas sits on top of the 2D one).
+  if (webglActive()) {
+    webglRenderer.pushFigure({
+      x: wx, y: wy, kit: color, isBatter,
+      phase: opts.phase || 0,
+      swing: opts.swing || 0,
+      running: opts.running,
+      crouch: opts.crouch,
+    });
+    return;
+  }
+
   const u = base.s; // screen px per world unit at this depth
   const bx = base.x, by = base.y;
   const ph = opts.phase || 0; // animation phase
@@ -1716,16 +1767,20 @@ function draw(now) {
   if (!$('#screen-game').classList.contains('active')) return;
   ctx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
   ctx.clearRect(0, 0, W, H);
+  const glCanvas = document.getElementById('cv-webgl');
   if (G && S.camera === '3d') {
     const scene = drawScene3D(now);
     if (scene) {
       drawScene3DPlayers(scene, now);
       if (G.phase === 'replay') drawReplayBall(now, scene.P); else drawScene3DBall(now, scene);
+      if (webglActive()) webglRender(now, scene.cam);
+      if (glCanvas) glCanvas.style.display = webglActive() ? 'block' : 'none';
     }
     drawUI(now);
     drawParticles();
     return;
   }
+  if (glCanvas) glCanvas.style.display = 'none';
   drawField();
   if (G) {
     drawPlayers(now);
@@ -2075,9 +2130,9 @@ function simMatch(a, b) {
   return { winner: winA ? a : b, loser: winA ? b : a };
 }
 function startTournament() {
-  const others = TEAMS.filter(t => t !== S.human);
-  // shuffle and take 7
-  const field = [S.human, ...others.sort(() => Math.random() - 0.5).slice(0, 7)];
+  // the cup is an 8-team knockout between the clubs in your division
+  const pool = teamsInDivision(S.human);
+  const field = [S.human, ...pool.filter(t => t !== S.human)];
   // seed 1v8, 2v7, 3v6, 4v5 by strength
   const byStr = [...field].sort((a, b) => b.strength - a.strength);
   const pairs = [[byStr[0], byStr[7]], [byStr[1], byStr[6]], [byStr[2], byStr[5]], [byStr[3], byStr[4]]];
@@ -2225,7 +2280,8 @@ function advanceTournament() {
 /* ---------------- season ---------------- */
 const SEASON = { state: null };
 function startSeason() {
-  const others = TEAMS.filter(t => t !== S.human);
+  // the league season is a round-robin against the other seven clubs in your division
+  const others = teamsInDivision(S.human).filter(t => t !== S.human);
   const field = [S.human, ...others];
   // round-robin: 7 opponents, one match each
   const fixtures = field.slice(1).map((opp, i) => ({ week: i + 1, opp, played: false, result: null }));
@@ -2379,28 +2435,32 @@ function loadCareerState() {
 function saveCareerState() {
   try { localStorage.setItem('yorker.careerState.v1', JSON.stringify(CAREER.state)); } catch (e) { }
 }
-function startCareer() {
+function startCareer(freshTeam) {
   const saved = loadCareerState();
-  if (saved && saved.player) {
+  const useSaved = saved && saved.player && !freshTeam;
+  if (useSaved) {
     CAREER.state = saved;
     // re-hydrate team references
     CAREER.state.player.team = TEAMS.find(t => t.short === CAREER.state.player.teamShort) || TEAMS[0];
     if (CAREER.state.offers) CAREER.state.offers.forEach(o => o.team = TEAMS.find(t => t.short === o.teamShort) || TEAMS[0]);
   } else {
+    const team = (freshTeam && S.human) ? S.human : TEAMS[0];
+    const player = newCareerPlayer();
+    player.team = team;
+    player.teamShort = team.short;
     CAREER.state = {
-      player: newCareerPlayer(),
+      player,
       week: 1,
-      fixtures: makeCareerFixtures(TEAMS[0]),
+      fixtures: makeCareerFixtures(team),
       offers: [],
       done: false,
     };
-    CAREER.state.player.teamShort = CAREER.state.player.team.short;
   }
   renderCareer();
   showScreen('screen-career');
 }
 function makeCareerFixtures(team) {
-  const others = TEAMS.filter(t => t !== team);
+  const others = teamsInDivision(team).filter(t => t !== team);
   return others.map((opp, i) => ({ week: i + 1, opp, played: false, result: null }));
 }
 function careerTeamRow() {
@@ -2743,14 +2803,18 @@ $on('#btn-quit', 'click', () => {
 $on('#sel-diff', 'change', e => S.difficulty = e.target.value);
 $on('#sel-format', 'change', e => S.overs = +e.target.value);
 $on('#sel-first', 'change', e => S.first = e.target.value);
-$on('#btn-play', 'click', () => { ensureAudio(); sfx.tap(); S.pickState = 0; renderTeamGrid(); showScreen('screen-teams'); });
+$on('#btn-play', 'click', () => { ensureAudio(); sfx.tap(); openTeamPick('exhibition'); });
 $on('#btn-back-menu', 'click', () => { sfx.tap(); showScreen('screen-menu'); });
 $on('#btn-tournament', 'click', () => {
   ensureAudio(); sfx.tap();
-  if (!S.human) { S.pickState = 0; renderTeamGrid(); showScreen('screen-teams'); $('#pick-title').textContent = 'Pick your team for the Cup'; return; }
-  startTournament();
+  openTeamPick('tournament');
 });
-$on('#btn-career', 'click', () => { ensureAudio(); sfx.tap(); startCareer(); });
+$on('#btn-career', 'click', () => {
+  ensureAudio(); sfx.tap();
+  const saved = loadCareerState();
+  if (saved && saved.player && !saved.done) { startCareer(); return; }
+  openTeamPick('career');
+});
 $on('#btn-back-career', 'click', () => { sfx.tap(); showScreen('screen-menu'); });
 $on('#btn-online', 'click', () => { ensureAudio(); sfx.tap(); $('#online-modal').classList.remove('hidden'); $('#online-status').innerHTML = ''; });
 $on('#btn-online-close', 'click', () => $('#online-modal').classList.add('hidden'));
@@ -2764,8 +2828,7 @@ $on('#btn-cam', 'click', () => {
 });
 $on('#btn-season', 'click', () => {
   ensureAudio(); sfx.tap();
-  if (!S.human) { S.pickState = 0; renderTeamGrid(); showScreen('screen-teams'); $('#pick-title').textContent = 'Pick your team for the Season'; return; }
-  startSeason();
+  openTeamPick('season');
 });
 $on('#btn-back-tour', 'click', () => { sfx.tap(); showScreen('screen-menu'); });
 $on('#btn-back-season', 'click', () => { sfx.tap(); showScreen('screen-menu'); });
@@ -2783,10 +2846,23 @@ $on('#btn-drs', 'click', () => {
 });
 
 /* team grid */
+function teamMatchesFilter(t) {
+  if (S.teamFilter !== 'all' && t.division !== S.teamFilter) return false;
+  const q = (S.teamSearch || '').trim().toLowerCase();
+  if (!q) return true;
+  return (t.name + ' ' + t.city + ' ' + t.short).toLowerCase().includes(q);
+}
 function renderTeamGrid() {
   const grid = $('#team-grid');
   grid.innerHTML = '';
-  TEAMS.forEach(t => {
+  const list = TEAMS.filter(teamMatchesFilter);
+  if (!list.length) {
+    grid.innerHTML = '<div class="no-teams">No teams match that search.</div>';
+    updatePickHead();
+    renderKitRow();
+    return;
+  }
+  list.forEach(t => {
     const c = document.createElement('button');
     c.className = 'team-card';
     const mine = S.human === t, theirs = S.ai === t;
@@ -2794,14 +2870,35 @@ function renderTeamGrid() {
     if (theirs) c.style.borderColor = t.color;
     c.innerHTML = `<div class="t-name" style="color:${mine ? 'var(--lime)' : theirs ? t.color : ''}">${t.name}</div>
       <div class="t-info">${t.city} · ${t.short}</div>
-      <div class="t-str">${'★'.repeat(t.strength)}${'☆'.repeat(5 - t.strength)}</div>`;
+      <div class="t-str">${'★'.repeat(t.strength)}${'☆'.repeat(5 - t.strength)} <span class="t-div">${divisionOf(t).short}</span></div>`;
     c.onclick = () => { ensureAudio(); sfx.tap(); pickTeam(t); };
     grid.appendChild(c);
   });
   updatePickHead();
   renderKitRow();
+  renderDivChips();
 }
+function renderDivChips() {
+  const box = $('#div-chips');
+  if (!box) return;
+  box.innerHTML = '';
+  const opts = [{ id: 'all', label: 'All ' + TEAMS.length }, ...DIVISIONS.map(d => ({ id: d.id, label: d.short + ' ' + TEAMS.filter(t => t.division === d.id).length }))];
+  opts.forEach(o => {
+    const c = document.createElement('button');
+    c.className = 'chip' + (S.teamFilter === o.id ? ' sel' : '');
+    c.textContent = o.label;
+    c.onclick = () => { S.teamFilter = S.teamFilter === o.id && o.id !== 'all' ? 'all' : o.id; sfx.tap(); renderTeamGrid(); };
+    box.appendChild(c);
+  });
+}
+$on('#team-search', 'input', e => { S.teamSearch = e.target.value; renderTeamGrid(); });
 function pickTeam(t) {
+  // single-team modes: tournament, season, career — you pick one club only
+  if (S.pickMode === 'tournament' || S.pickMode === 'season' || S.pickMode === 'career') {
+    S.human = t; S.ai = null;
+    updatePickHead(); renderTeamGrid();
+    return;
+  }
   if (S.pickState === 0) {
     S.human = t; S.ai = null; S.pickState = 1;
   } else {
@@ -2812,11 +2909,57 @@ function pickTeam(t) {
   updatePickHead(); renderTeamGrid();
 }
 function updatePickHead() {
+  if (S.pickMode === 'career') {
+    $('#pick-title').textContent = 'Choose your first club';
+    $('#pick-slot').textContent = S.human ? divisionOf(S.human).short + ' · ' + S.human.name : '';
+    $('#btn-start').textContent = 'Start career';
+    $('#btn-start').disabled = !S.human;
+    return;
+  }
+  if (S.pickMode !== 'exhibition') {
+    // single-team modes: tournament, season
+    $('#pick-title').textContent = S.pickMode === 'tournament' ? 'Pick your cup team' : 'Pick your league team';
+    $('#pick-slot').textContent = S.human ? divisionOf(S.human).short + ' · ' + S.human.name : '';
+    $('#btn-start').textContent = S.pickMode === 'tournament' ? 'Start the Cup' : 'Start the season';
+    $('#btn-start').disabled = !S.human;
+    return;
+  }
   $('#pick-title').textContent = S.pickState === 0 ? 'Choose your team' : S.pickState === 1 ? 'Now choose the opposition' : 'Match ready';
   $('#pick-slot').textContent = S.human && S.ai ? `${S.human.short} vs ${S.ai.short}` : S.human ? `You: ${S.human.name}` : '';
+  $('#btn-start').textContent = 'Start match';
   $('#btn-start').disabled = !(S.human && S.ai);
 }
-$on('#btn-start', 'click', () => { if (S.human && S.ai) { sfx.tap(); startMatch(); } });
+$on('#btn-start', 'click', () => {
+  if (S.pickMode === 'tournament') {
+    if (!S.human) return;
+    sfx.tap();
+    startTournament();
+    return;
+  }
+  if (S.pickMode === 'season') {
+    if (!S.human) return;
+    sfx.tap();
+    startSeason();
+    return;
+  }
+  if (S.pickMode === 'career') {
+    if (!S.human) return;
+    sfx.tap();
+    startCareer(true);
+    return;
+  }
+  if (S.human && S.ai) { sfx.tap(); startMatch(); }
+});
+function openTeamPick(mode) {
+  S.pickMode = mode;
+  S.pickState = mode === 'exhibition' ? 0 : 2;
+  if (mode === 'exhibition') { S.human = null; S.ai = null; S.teamFilter = 'all'; S.teamSearch = ''; }
+  if (mode === 'career') { S.human = null; S.teamFilter = 'all'; S.teamSearch = ''; }
+  const search = $('#team-search'); if (search) search.value = '';
+  const firstSel = $('#sel-first'); if (firstSel && firstSel.parentElement) firstSel.parentElement.style.display = (mode === 'exhibition') ? '' : 'none';
+  renderTeamGrid();
+  showScreen('screen-teams');
+}
 
 /* result buttons */
 $on('#btn-rematch', 'click', () => { sfx.tap(); startMatch(); });
@@ -2827,8 +2970,45 @@ $on('#btn-next-fixture', 'click', () => {
   else if (hook && hook.mode === 'season') { renderSeason(); showScreen('screen-season'); }
   else showScreen('screen-menu');
 });
-$on('#btn-newmatch', 'click', () => { sfx.tap(); S.pickState = 0; S.human = null; S.ai = null; renderTeamGrid(); showScreen('screen-teams'); });
+$on('#btn-newmatch', 'click', () => { sfx.tap(); openTeamPick('exhibition'); });
 $on('#btn-menu', 'click', () => { sfx.tap(); showScreen('screen-menu'); });
+
+/* ---------------- WebGL 3D character rendering ---------------- */
+// Filled in by webglStart() once Three.js + GLBs are loaded (see webgl-threejs-boot.js).
+let webglRenderer = null;
+
+function webglActive() {
+  return !!(useWebGL && webglRenderer && webglRenderer.ready);
+}
+
+// Called by the boot script after Three.js + GLTFLoader + webgl-threejs.js are loaded.
+window.__startYorkerWebGL = async function () {
+  const glCanvas = document.getElementById('cv-webgl');
+  if (!glCanvas || typeof ThreeJSRenderer === 'undefined' || !window.THREE) return;
+  const r = new ThreeJSRenderer(glCanvas);
+  await r.init();
+  webglRenderer = r;
+  window.threeJSRenderer = r;
+  console.log('YORKER: Three.js WebGL renderer ready');
+};
+
+// Called at the end of each 3D draw pass (see draw()).
+function webglRender(now, cam) {
+  if (!webglActive()) return;
+  const glCanvas = document.getElementById('cv-webgl');
+  if (!glCanvas) return;
+  // Align the WebGL canvas exactly over the 2D canvas (same position + size on screen)
+  const r = canvas.getBoundingClientRect();
+  const stage = glCanvas.parentElement;
+  const pr = stage ? stage.getBoundingClientRect() : { left: 0, top: 0 };
+  glCanvas.style.left = (r.left - pr.left) + 'px';
+  glCanvas.style.top = (r.top - pr.top) + 'px';
+  glCanvas.style.width = r.width + 'px';
+  glCanvas.style.height = r.height + 'px';
+  webglRenderer.syncSize(canvas.width, canvas.height);
+  webglRenderer.renderFrame(cam, W, H);
+  webglRenderer.queue.length = 0; // consumed
+}
 
 /* ---------------- main loop ---------------- */
 let lastT = 0;

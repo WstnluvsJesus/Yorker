@@ -185,6 +185,20 @@ body{
 }
 .swatch:hover{transform:scale(1.15)}
 .swatch.sel{border-color:#fff;box-shadow:0 0 0 3px rgba(215,254,67,.6)}
+/* team picker tools */
+.team-tools{display:flex; gap:10px; align-items:center; margin-bottom:10px; flex-wrap:wrap}
+.team-search{
+  flex:1; min-width:200px; background:var(--panel2); color:var(--text);
+  border:1px solid var(--line); border-radius:10px; padding:10px 14px;
+  font:600 15px system-ui;
+}
+.team-search::placeholder{color:var(--dim)}
+.div-chips{flex-wrap:wrap}
+.div-chips .chip{cursor:pointer; padding:8px 12px; font-size:12.5px}
+.div-chips .chip.sel{background:var(--lime); color:#07111c; border-color:var(--lime); font-weight:800}
+.team-card .t-div{color:var(--dim); font-size:11px; margin-top:4px; text-transform:uppercase; letter-spacing:.06em}
+.no-teams{grid-column:1/-1; color:var(--dim); text-align:center; padding:40px 0}
+
 /* career */
 .career-card{
   background:var(--panel); border:1px solid var(--line); border-radius:12px;

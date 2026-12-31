@@ -67,6 +67,10 @@
         <h2 id="pick-title">Choose your team</h2>
         <div class="pick-slot" id="pick-slot"></div>
       </header>
+      <div class="team-tools">
+        <input id="team-search" class="team-search" type="search" placeholder="Search teams, cities or codes…" autocomplete="off">
+        <div id="div-chips" class="chips div-chips"></div>
+      </div>
       <div id="team-grid" class="team-grid"></div>
       <footer class="pick-foot">
         <div id="kit-row" class="kit-row hidden">
@@ -160,6 +164,7 @@
 
       <div id="stage">
         <canvas id="cv" width="960" height="600"></canvas>
+        <canvas id="cv-webgl" width="960" height="600" style="position:absolute;top:0;left:0;pointer-events:none;"></canvas>
 
         <div id="banner" class="hidden"></div>
 
@@ -294,5 +299,6 @@
 
 </div>
 <script src="game.js"></script>
+<script src="webgl-threejs-boot.js"></script>
 </body>
 </html>
