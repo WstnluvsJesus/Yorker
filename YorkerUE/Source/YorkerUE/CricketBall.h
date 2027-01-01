@@ -4,7 +4,7 @@
 #include "GameFramework/Actor.h"
 #include "CricketBall.generated.h"
 
-class UStaticMeshComponent;
+class UProceduralMeshComponent;
 class USphereComponent;
 
 UCLASS()
@@ -22,22 +22,33 @@ public:
 
 	bool IsInPlay() const { return bInPlay; }
 	bool HasBounced() const { return bBounced; }
+	bool HasShotBounced() const { return bShotBounced; }
+	bool WasShot() const { return bShot; }
 	FVector GetVelocity() const { return Velocity; }
 
+	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
 
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<USphereComponent> Collision;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UStaticMeshComponent> Mesh;
+	TObjectPtr<UProceduralMeshComponent> Mesh;
 
 private:
+	void UpdateTrail();
+
+	UPROPERTY()
+	TArray<TObjectPtr<UProceduralMeshComponent>> Trail;
+
+	TArray<FVector> TrailPoints;
 	FVector Velocity = FVector::ZeroVector;
 	FVector BouncePoint = FVector::ZeroVector;
 	FVector DeliveryTarget = FVector::ZeroVector;
 	bool bInPlay = false;
 	bool bBounced = false;
+	bool bShotBounced = false;
 	bool bShot = false;
 	float Gravity = 980.f;
+	float TrailTimer = 0.f;
 };

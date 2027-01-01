@@ -4,7 +4,7 @@
 #include "GameFramework/Actor.h"
 #include "CricketBatter.generated.h"
 
-class UStaticMeshComponent;
+class UProceduralMeshComponent;
 class USceneComponent;
 
 UCLASS()
@@ -20,19 +20,17 @@ public:
 	float GetSwingAlpha() const { return SwingAlpha; }
 	bool HasHitWindow() const;
 
+	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
 
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<USceneComponent> Root;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UStaticMeshComponent> Body;
+	TObjectPtr<UProceduralMeshComponent> Body;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UStaticMeshComponent> Head;
-
-	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UStaticMeshComponent> Bat;
+	TObjectPtr<UProceduralMeshComponent> Bat;
 
 private:
 	bool bSwinging = false;

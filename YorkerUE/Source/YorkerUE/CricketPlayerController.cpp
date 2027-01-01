@@ -32,6 +32,7 @@ void ACricketPlayerController::SetupInputComponent()
 		return;
 	}
 
+	UE_LOG(LogTemp, Display, TEXT("Yorker input bindings ready"));
 	InputComponent->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ACricketPlayerController::OnSwing);
 	InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ACricketPlayerController::OnSwing);
 	InputComponent->BindKey(EKeys::Enter, IE_Pressed, this, &ACricketPlayerController::OnBowl);

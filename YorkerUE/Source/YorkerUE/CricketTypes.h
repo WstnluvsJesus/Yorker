@@ -9,6 +9,7 @@ enum class ECricketPhase : uint8
 	WaitingForDelivery,
 	BowlerRunUp,
 	BallInFlight,
+	ShotInPlay,
 	ShotResolved,
 	InningsOver
 };
@@ -21,5 +22,7 @@ enum class ECricketOutcome : uint8
 	Runs,
 	Bowled,
 	Caught,
+	Miss,
+	Boundary,
 	Wide
 };

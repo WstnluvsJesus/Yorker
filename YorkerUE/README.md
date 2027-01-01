@@ -4,12 +4,14 @@ Playable Unreal Engine 5.9 cricket match.
 
 ## What it does
 
-- Pitch, batter, and bowler on a simple ground
-- Bowler runs in and delivers the ball
-- Space or click swings the bat
-- Timing decides runs
-- Missed swings can be caught; balls that hit the stumps are bowled
+- Pitch, boundary rope, batter, bowler, and fielders
+- Batter has pads, helmet, and a bat; the bowler has a bowling arm action
+- Bowler runs in, the ball flies and pitches, then the batter can swing
+- A swing can miss, score runs, find the rope, or get the batter out
+- Fielders chase the ball after a shot
 - Two-over innings with a two-wicket limit, then restart with R
+
+Player meshes were built in Blender and live in `Content/Meshes`.
 
 ## Run on this machine
 

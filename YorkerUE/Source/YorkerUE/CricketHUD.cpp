@@ -17,7 +17,7 @@ void ACricketHUD::DrawHUD()
 	const FLinearColor Gold(0.95f, 0.78f, 0.28f);
 	const FLinearColor Panel(0.02f, 0.05f, 0.08f, 0.72f);
 
-	DrawRect(Panel, 24.f, 24.f, 520.f, 168.f);
+	DrawRect(Panel, 24.f, 24.f, 620.f, 168.f);
 	DrawText(TEXT("YORKER"), Gold, 40.f, 34.f, nullptr, 1.6f);
 	DrawText(GM->GetScoreLine(), Cream, 40.f, 72.f, nullptr, 1.25f);
 	DrawText(GM->GetStatusLine(), Cream, 40.f, 104.f, nullptr, 1.05f);
@@ -25,7 +25,7 @@ void ACricketHUD::DrawHUD()
 
 	if (!GM->GetLastBallLine().IsEmpty())
 	{
-		DrawRect(Panel, 24.f, 206.f, 520.f, 46.f);
+		DrawRect(Panel, 24.f, 206.f, 620.f, 46.f);
 		DrawText(GM->GetLastBallLine(), Gold, 40.f, 216.f, nullptr, 1.1f);
 	}
 }

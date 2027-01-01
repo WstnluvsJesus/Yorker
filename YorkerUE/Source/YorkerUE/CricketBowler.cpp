@@ -1,7 +1,7 @@
 #include "CricketBowler.h"
+#include "CricketObjMesh.h"
 #include "Components/SceneComponent.h"
-#include "Components/StaticMeshComponent.h"
-#include "UObject/ConstructorHelpers.h"
+#include "ProceduralMeshComponent.h"
 
 ACricketBowler::ACricketBowler()
 {
@@ -10,28 +10,21 @@ ACricketBowler::ACricketBowler()
 	Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
 	RootComponent = Root;
 
-	Body = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Body"));
+	Body = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("Body"));
 	Body->SetupAttachment(Root);
-	Body->SetRelativeLocation(FVector(0.f, 0.f, 70.f));
-	Body->SetRelativeScale3D(FVector(0.45f, 0.35f, 1.2f));
 	Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 
-	Head = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Head"));
-	Head->SetupAttachment(Root);
-	Head->SetRelativeLocation(FVector(0.f, 0.f, 145.f));
-	Head->SetRelativeScale3D(FVector(0.28f));
-	Head->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	BowlArm = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("BowlArm"));
+	BowlArm->SetupAttachment(Root);
+	BowlArm->SetRelativeLocation(FVector(0.f, 18.f, 138.f));
+	BowlArm->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+}
 
-	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylinderMesh(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
-	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereMesh(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
-	if (CylinderMesh.Succeeded())
-	{
-		Body->SetStaticMesh(CylinderMesh.Object);
-	}
-	if (SphereMesh.Succeeded())
-	{
-		Head->SetStaticMesh(SphereMesh.Object);
-	}
+void ACricketBowler::BeginPlay()
+{
+	Super::BeginPlay();
+	LoadCricketObjMesh(Body, TEXT("bowler_body.obj"));
+	LoadCricketObjMesh(BowlArm, TEXT("bowling_arm.obj"));
 }
 
 void ACricketBowler::ResetToMark()
@@ -41,6 +34,10 @@ void ACricketBowler::ResetToMark()
 	bRunning = false;
 	bReleased = false;
 	RunAlpha = 0.f;
+	if (BowlArm)
+	{
+		BowlArm->SetRelativeRotation(FRotator(0.f, 0.f, 0.f));
+	}
 }
 
 void ACricketBowler::StartRunUp()
@@ -51,7 +48,7 @@ void ACricketBowler::StartRunUp()
 
 FVector ACricketBowler::GetReleasePoint() const
 {
-	return GetActorLocation() + FVector(30.f, 0.f, 160.f);
+	return GetActorLocation() + FVector(30.f, 18.f, 168.f);
 }
 
 void ACricketBowler::Tick(float DeltaSeconds)
@@ -60,6 +57,10 @@ void ACricketBowler::Tick(float DeltaSeconds)
 
 	if (!bRunning)
 	{
+		if (bReleased && BowlArm)
+		{
+			BowlArm->SetRelativeRotation(FRotator(0.f, 0.f, -20.f));
+		}
 		return;
 	}
 
@@ -67,9 +68,18 @@ void ACricketBowler::Tick(float DeltaSeconds)
 	const float Clamped = FMath::Clamp(RunAlpha, 0.f, 1.f);
 	SetActorLocation(FMath::Lerp(MarkLocation, ReleaseLocation, Clamped));
 
+	const float Stride = FMath::Sin(Clamped * 18.f) * 6.f;
+	Body->SetRelativeLocation(FVector(0.f, 0.f, FMath::Abs(Stride)));
+
+	// Arm comes over the top in the last third of the run-up.
+	const float BowlAlpha = FMath::Clamp((Clamped - 0.55f) / 0.45f, 0.f, 1.f);
+	const float ArmPitch = FMath::Lerp(20.f, -160.f, BowlAlpha);
+	BowlArm->SetRelativeRotation(FRotator(ArmPitch, 0.f, 0.f));
+
 	if (Clamped >= 1.f)
 	{
 		bRunning = false;
 		bReleased = true;
+		Body->SetRelativeLocation(FVector::ZeroVector);
 	}
 }

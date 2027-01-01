@@ -2,12 +2,18 @@
 	"FileVersion": 3,
 	"EngineAssociation": "",
 	"Category": "",
-	"Description": "Yorker cricket: pitch, batter, bowler, deliveries, swing, scoring, and a short match loop.",
+	"Description": "Yorker cricket: pitch, batter, bowler, deliveries, swing, fielding, scoring, and a short match loop.",
 	"Modules": [
 		{
 			"Name": "YorkerUE",
 			"Type": "Runtime",
 			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "ProceduralMeshComponent",
+			"Enabled": true
 		}
 	]
 }

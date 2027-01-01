@@ -4,7 +4,7 @@
 #include "GameFramework/Actor.h"
 #include "CricketBowler.generated.h"
 
-class UStaticMeshComponent;
+class UProceduralMeshComponent;
 class USceneComponent;
 
 UCLASS()
@@ -21,16 +21,17 @@ public:
 	bool IsRunning() const { return bRunning; }
 	FVector GetReleasePoint() const;
 
+	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
 
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<USceneComponent> Root;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UStaticMeshComponent> Body;
+	TObjectPtr<UProceduralMeshComponent> Body;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UStaticMeshComponent> Head;
+	TObjectPtr<UProceduralMeshComponent> BowlArm;
 
 	UPROPERTY(EditAnywhere)
 	FVector MarkLocation = FVector(-900.f, 40.f, 0.f);
