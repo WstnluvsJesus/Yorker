@@ -21,6 +21,11 @@ class ThreeJSRenderer {
     this.playerProto = null;
     this.batProto = null;
     this.playerScale = 24;
+    this.playerMinY = 0;
+    this.batScale = 16;
+    this.batMaxY = 0;
+    this._bufW = 0;
+    this._bufH = 0;
     this.ready = false;
     this.queue = [];
     this._pool = [];
@@ -61,12 +66,20 @@ class ThreeJSRenderer {
     box.getSize(size);
     const height = Math.max(0.01, size.y);
     this.playerScale = 46 / height;
-    p.scene.position.y = -box.min.y; // feet at y = 0
+    // Keep the prototype unscaled. Foot placement is applied after scale in renderFrame,
+    // because Three.js scales the mesh before it applies position.
+    this.playerMinY = box.min.y;
+    p.scene.position.set(0, 0, 0);
     this.playerProto = p.scene;
 
-    // Bat: handle at y = 0, blade hanging down
+    // Bat model is centred on its origin; the handle is the top (+Y).
     const bbox = new THREE.Box3().setFromObject(b.scene);
-    b.scene.position.y = -bbox.max.y;
+    const batSize = new THREE.Vector3();
+    bbox.getSize(batSize);
+    const batHeight = Math.max(0.01, batSize.y);
+    this.batMaxY = bbox.max.y;
+    this.batScale = 22 / batHeight;
+    b.scene.position.set(0, 0, 0);
     this.batProto = b.scene;
 
     this._tmpV = new THREE.Vector3();
@@ -119,10 +132,15 @@ class ThreeJSRenderer {
   }
 
   syncSize(w, h) {
-    if (this.canvas.width !== w || this.canvas.height !== h) {
-      this.canvas.width = w;
-      this.canvas.height = h;
-    }
+    w = Math.max(1, w | 0);
+    h = Math.max(1, h | 0);
+    if (this._bufW === w && this._bufH === h) return;
+    this._bufW = w;
+    this._bufH = h;
+    // pixelRatio is 1 and the game passes the drawing-buffer size, so the
+    // viewport has to be updated here. Setting canvas.width alone leaves
+    // Three.js rendering at the original 960×600.
+    this.renderer.setSize(w, h, false);
   }
 
   /* Render one frame. cam, W, H are from game.js (same units as project()). */
@@ -157,17 +175,17 @@ class ThreeJSRenderer {
       g.rotation.set(0, q.isBatter ? 0 : Math.PI, 0);
       g.rotation.y += q.face || 0;
 
-      f.body.scale.setScalar(s);
-
       const phase = q.phase || 0;
+      const sy = q.crouch ? s * 0.76 : s;
+      f.body.scale.set(s, sy, s);
+      // Feet sit on the ground after the mesh is scaled.
+      f.body.position.set(0, -this.playerMinY * sy, 0);
       if (q.running) {
         g.position.y = Math.abs(Math.sin(phase * 2)) * 2.4;
         g.rotation.x = 0.14;
-      } else if (q.crouch) {
-        f.body.scale.set(s, s * 0.76, s);
-        g.position.y = 0;
       } else {
         g.position.y = 0;
+        g.rotation.x = 0;
       }
 
       // bat for batters
@@ -175,9 +193,11 @@ class ThreeJSRenderer {
       f.bat.visible = hasBat;
       if (hasBat) {
         const swing = q.swing || 0;
-        f.bat.position.set(-12, 24, 6);              // held at the batter's hands
+        const bs = this.batScale;
+        f.bat.scale.setScalar(bs);
+        // Handle is the top of the model. Park it at the batter's hands.
+        f.bat.position.set(-7, 23 - this.batMaxY * bs, 5);
         f.bat.rotation.set(0.3 - swing * 2.4, 0.25, -0.35); // raised behind -> through the line
-        f.bat.scale.setScalar(16);
       }
 
       this._applyKit(f.body, q.kit);
