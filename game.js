@@ -426,13 +426,18 @@ function deliveryHeight(d, p) {
   return b * Math.sin(Math.min(1, u) * Math.PI * 0.62) + (u > 1 ? -(u - 1) * 12 : 0);
 }
 function lenClass(t) {
-  if (t >= 1.04) return 'bouncer';
+  if (t > 1.0) return 'fulltoss';
   if (t >= 0.86) return 'yorker';
   if (t >= 0.68) return 'full';
   if (t >= 0.5) return 'good';
-  return 'short';
+  if (t >= 0.42) return 'short';
+  return 'bouncer';
 }
 const LEN_LABEL = { yorker: 'YORKER', full: 'FULL', good: 'GOOD', short: 'SHORT', fulltoss: 'FULL TOSS', bouncer: 'BOUNCER' };
+function lengthFromMeter(zone) {
+  if (G && G.plan === 'bouncer') return 0.32 + zone * 0.09;
+  return 0.32 + zone * 0.66;
+}
 
 /* ---------------- delivery construction ---------------- */
 function buildAIDelivery(inn) {
@@ -446,7 +451,7 @@ function buildAIDelivery(inn) {
   if (r < 0.07) { t = rand(1.0, 1.08); loose = true; }        // full toss
   else if (r < 0.16) { t = rand(0.34, 0.47); }                 // short
   else if (r < 0.3) { t = rand(0.88, 0.98); }                  // yorker-ish
-  else if (r < 0.38 && type === 'bouncer') { t = rand(1.02, 1.1); } // bouncer
+  else if (r < 0.38 && type === 'bouncer') { t = rand(0.32, 0.41); } // short-pitched bouncer
   const lineOff = clamp(gauss() * spread * 0.5, -80, 80);
   return makeDelivery(type, t, lineOff, loose);
 }
@@ -461,8 +466,8 @@ function makeDelivery(type, t, lineOff, loose) {
     case 'cutter': speedKph = ri(112, 128); tFlight = 720; drift = gauss() * 24; break;
     default: speedKph = ri(120, 140); tFlight = 700; drift = gauss() * 10;
   }
-  // bouncers must be short-pitched to actually rise
-  if (type === 'bouncer' && t < 0.4) t = rand(0.42, 0.52);
+  // a bouncer is short-pitched; a fuller length cannot rise like one
+  if (type === 'bouncer') t = clamp(t, 0.32, 0.41);
   const px = PITCH_X + lineOff;
   const py = yOfT(clamp(t, 0.3, 1.1));
   const endX = px + drift;
@@ -732,24 +737,7 @@ function applyOutcome(out, now) {
   // per-over wicket tracking
   const overIdx = Math.floor((inn.legal - 1) / 6);
   inn.overWkts[overIdx] = (inn.overWkts[overIdx] || 0) + (out.kind === 'wicket' ? 1 : 0);
-  // achievements bookkeeping
-  if (inn.humanBats) {
-    if (out.kind === 'six') {
-      inn.sixesThisMatch++;
-      if (inn.sixesThisMatch >= 4) unlockAchievement('sixhammer');
-    }
-    if (striker.runs >= 50 && striker.runs - (out.runs || 0) < 50) unlockAchievement('fifty');
-    if (striker.runs >= 100 && striker.runs - (out.runs || 0) < 100) unlockAchievement('century');
-    if (out.kind === 'wicket' && striker.runs === 0) unlockAchievement('duck');
-  }
-  if (!inn.humanBats && inn.bowler.you) {
-    // human is bowling: track five-for and hat-trick
-    if (out.kind === 'wicket') {
-      const w = bs.wkt;
-      if (w === 5) unlockAchievement('fivefer');
-      if (inn.lastBalls.length === 3 && inn.lastBalls.every(b => b === 'W')) unlockAchievement('hatrick');
-    }
-  }
+  const runsBefore = striker.runs;
   if (out.kind === 'wicket') {
     inn.wkts++;
     striker.out = out.text;
@@ -759,6 +747,7 @@ function applyOutcome(out, now) {
     showBanner('WICKET!', 'out');
     // DRS hook: human out and has a review left
     if (inn.humanBats && inn.drsLeft > 0) {
+      G.pendingDRS = { out, runsBefore };
       offerDRS(out, now);
       return; // pause resolution until the decision
     }
@@ -774,13 +763,14 @@ function applyOutcome(out, now) {
         showBanner('DRS: NOT OUT!', '');
         sfx.four();
         inn.wkts--; striker.out = null; bs.wkt--;
+        if (inn.overWkts[overIdx]) inn.overWkts[overIdx]--;
+        if (inn.lastBalls.length) inn.lastBalls[inn.lastBalls.length - 1] = 'x';
         out = { kind: 'survived', runs: 0, text: 'Reviewed and kept his name. Lucky escape for the AI.', symbol: '•' };
       }
     }
   } else if (out.kind === 'six') {
     inn.runs += 6; striker.runs += 6; striker.sixes++; bs.runs += 6;
     sfx.six(); showBanner('SIX!', 'six'); sfx.crowd();
-    if (inn.humanBats) inn.sixesThisMatch++;
   } else if (out.kind === 'four') {
     inn.runs += 4; striker.runs += 4; striker.fours++; bs.runs += 4;
     sfx.four(); showBanner('FOUR!', 'four');
@@ -793,6 +783,27 @@ function applyOutcome(out, now) {
     sfx.dot();
   } else {
     sfx.dot();
+  }
+  completeBall(out, now, runsBefore);
+}
+function completeBall(out, now, runsBefore) {
+  const inn = G.innings;
+  const striker = inn.striker;
+  const bs = inn.bowlerStats[inn.bowler.name];
+  const overIdx = Math.floor((inn.legal - 1) / 6);
+  // milestones are checked after the runs and the wicket are on the score
+  if (inn.humanBats) {
+    if (out.kind === 'six') {
+      inn.sixesThisMatch++;
+      if (inn.sixesThisMatch >= 4) unlockAchievement('sixhammer');
+    }
+    if (striker.runs >= 50 && runsBefore < 50) unlockAchievement('fifty');
+    if (striker.runs >= 100 && runsBefore < 100) unlockAchievement('century');
+    if (out.kind === 'wicket' && striker.runs === 0) unlockAchievement('duck');
+  }
+  if (!inn.humanBats && inn.bowler.you && out.kind === 'wicket') {
+    if (bs.wkt === 5) unlockAchievement('fivefer');
+    if (inn.lastBalls.length === 3 && inn.lastBalls.every(b => b === 'W')) unlockAchievement('hatrick');
   }
   inn.recent.push(out.symbol);
   if (inn.recent.length > 6) inn.recent.shift();
@@ -821,7 +832,7 @@ function applyOutcome(out, now) {
     });
     if (best) {
       dist = Math.max(60, (best.x - PITCH_X) * dirX + (best.y - 8) * dirY);
-      endPt = { x: best.x, y: best.y };
+      endPt = { x: best.x - PITCH_X, y: best.y };
       best.tx = best.x; best.ty = best.y;
     }
   } else if (out.kind === 'wicket' || out.kind === 'drop' || out.kind === 'survived') {
@@ -833,8 +844,8 @@ function applyOutcome(out, now) {
       let best = null, bd = 1e9;
       const wantFar = !/behind|keeper|slip/i.test(out.text);
       G.fielders.forEach(f => { const d = (f.x - PITCH_X) ** 2 + (f.y - 200) ** 2; if (d < bd) { bd = d; best = f; } });
-      if (best && !/behind|keeper|slip/i.test(out.text)) endPt = { x: best.x, y: best.y };
-      else endPt = { x: KEEPER_POS.x - PITCH_X, y: KEEPER_POS.y + 8 }; // behind the stumps
+      if (best && !/behind|keeper|slip/i.test(out.text)) endPt = { x: best.x - PITCH_X, y: best.y };
+      else endPt = { x: KEEPER_POS.x, y: KEEPER_POS.y + 8 }; // behind the stumps
     } else {
       endPt = { x: 0, y: STUMP_BAT_Y + 4 }; // bowled — the ball hits the stumps
     }
@@ -872,32 +883,34 @@ function applyOutcome(out, now) {
   }
   G.replayDone = false;
 
+  // the incoming batter takes the striker's end before any change of ends
+  if (out.kind === 'wicket') {
+    if (inn.nextBat < inn.roster.length) {
+      inn.striker = inn.roster[inn.nextBat++];
+      const incoming = inn.striker.name;
+      setTimeout(() => { if (G) showBanner('NEW BATTER: ' + incoming.toUpperCase(), ''); }, 900);
+    }
+  }
+
   // strike rotation
   let swapped = false;
   if (out.kind === 'runs' && out.runs % 2 === 1) { swapStrike(); swapped = true; }
   if (inn.legal % 6 === 0 && inn.legal > 0) {
     if (!swapped) swapStrike();
-    // new bowler if AI bowls
-    if (!inn.humanBats) {
+    // the human keeps the ball; only the AI changes its bowler between overs
+    const bowledByYou = inn.bowler.you;
+    if (inn.humanBats) {
       const pool = inn.bowl.roster.filter(p => p.name !== inn.bowler.name);
       inn.bowler = { name: pick(pool).name, you: false };
       inn.bowlerStats[inn.bowler.name] = inn.bowlerStats[inn.bowler.name] || { balls: 0, runs: 0, wkt: 0 };
     }
     showBanner(`END OF OVER ${Math.floor(inn.legal / 6)} — ${inn.runs}/${inn.wkts}`, '');
     // "Over and Out" achievement: every wicket of a completed over fell to the bowler
-    if (!inn.humanBats && inn.bowler.you && inn.overWkts[overIdx] >= 1) {
+    if (!inn.humanBats && bowledByYou && inn.overWkts[overIdx] >= 1) {
       const ballsThisOver = inn.legal % 6 === 0 ? 6 : inn.legal % 6;
       if (ballsThisOver === 6 && inn.overWkts[overIdx] === ballsThisOver && ballsThisOver >= 6) {
         unlockAchievement('superover');
       }
-    }
-  }
-
-  // new batter on wicket
-  if (out.kind === 'wicket') {
-    if (inn.nextBat < inn.roster.length) {
-      inn.striker = inn.roster[inn.nextBat++];
-      setTimeout(() => { if (G) showBanner('NEW BATTER: ' + inn.striker.name.toUpperCase(), ''); }, 900);
     }
   }
 
@@ -957,20 +970,17 @@ function offerDRS(out, now) {
 function finishAfterDRS(now, outStands) {
   const inn = G && G.innings;
   if (!inn) return;
-  // resume the rest of applyOutcome as if the decision was final
-  inn.recent.push(outStands ? 'W' : '•');
-  if (inn.recent.length > 6) inn.recent.shift();
-  if (outStands && inn.nextBat < inn.roster.length) {
-    inn.striker = inn.roster[inn.nextBat++];
-    setTimeout(() => { if (G) showBanner('NEW BATTER: ' + inn.striker.name.toUpperCase(), ''); }, 900);
+  const pending = G.pendingDRS || {};
+  G.pendingDRS = null;
+  const runsBefore = pending.runsBefore != null ? pending.runsBefore : inn.striker.runs;
+  let out = pending.out || { kind: 'wicket', runs: 0, text: 'Wicket.', symbol: 'W' };
+  if (!outStands) {
+    const overIdx = Math.floor((inn.legal - 1) / 6);
+    if (inn.overWkts[overIdx]) inn.overWkts[overIdx]--;
+    if (inn.lastBalls.length) inn.lastBalls[inn.lastBalls.length - 1] = 'x';
+    out = { kind: 'survived', runs: 0, text: 'DRS: NOT OUT. The batter survives.', symbol: '•' };
   }
-  updateHUD();
-  const allOut = inn.wkts >= inn.roster.length - 1;
-  const oversDone = inn.legal >= S.overs * 6;
-  const chased = inn.target && inn.runs >= inn.target;
-  if (allOut || oversDone || chased) { G.inningsOver = true; G.endKind = allOut ? 'allout' : chased ? 'chased' : 'overs'; }
-  G.phase = 'result';
-  G.deadline = now + 1500;
+  completeBall(out, now, runsBefore);
 }
 function swapStrike() {
   const inn = G.innings;
@@ -1003,6 +1013,7 @@ function afterOutcome(now) {
       pushComm(`Required ${need} off ${ballsLeft}.`);
     }
   }
+  G.swung = false; G.swingAt = 0;
   G.phase = 'idle';
   G.deadline = now + 650;
 }
@@ -1014,6 +1025,7 @@ function finishReplay(now) {
     const ballsLeft = S.overs * 6 - inn.legal;
     if (ballsLeft > 0 && need <= ballsLeft * 18 && Math.random() < 0.5) pushComm(`Required ${need} off ${ballsLeft}.`);
   }
+  G.swung = false; G.swingAt = 0;
   G.phase = 'idle';
   G.deadline = now + 400;
 }
@@ -1039,6 +1051,7 @@ function inningsBreak() {
         inn2.bowlerStats[inn2.bowler.name] = { balls: 0, runs: 0, wkt: 0 };
         G.inningsOver = false; G.endKind = null;
         pushComm(inn2.humanBats ? `Chase on! ${inn2.target} to win from ${S.overs} overs.` : `Defend ${inn2.target - 1}. You have the ball.`);
+        G.swung = false; G.swingAt = 0;
         G.phase = 'idle';
         G.deadline = performance.now() + 900;
         updateHUD(); buildChips();
@@ -1160,9 +1173,9 @@ function lockMeter(now) {
   }
   if (G.phase === 'meter_length') {
     G.lenAcc = acc;
-    const t = 0.32 + G.meterZone * 0.66;
-    const dev = (1 - acc) * 0.17 * (gauss() < 0 ? -1 : 1);
-    G.lenT = t + dev;
+    const t = lengthFromMeter(G.meterZone);
+    const dev = (1 - acc) * (G.plan === 'bouncer' ? 0.04 : 0.17) * (gauss() < 0 ? -1 : 1);
+    G.lenT = G.plan === 'bouncer' ? clamp(t + dev, 0.32, 0.41) : t + dev;
     G.loose = G.lenT > 1.02;
     sfx.lock();
     G.phase = 'runup';
@@ -1712,11 +1725,13 @@ function drawScene3DPlayers(scene, now) {
   const nsRun = G.phase === 'result' && G.ballAnim && G.ballAnim.kind === 'runs';
   const nsOff = nsRun ? Math.min(30, (now - G.ballAnim.t0) * 0.03) : 0;
   items.push({ d: depthOf(22, 160 - nsOff), fn: () => drawFig3D(P, 22, 160 - nsOff, batColor, 7, false, { phase: nsRun ? now * 0.02 : now * 0.004, running: nsRun }) });
-  // striker: swings the bat during the result phase (or while ball is in flight after a swing)
+  // striker: live swing from the button press; replay restarts that stroke from the replay clock
   let swing = 0, swinging = false;
-  if (G.swung && !G.leaveIntent && G.swingAt) {
-    // One swing from the button press through the follow-through, including the replay.
-    swing = clamp((now - G.swingAt) / 420, 0, 1);
+  const shotPhase = G.phase === 'flight' || G.phase === 'result' || G.phase === 'replay';
+  if (shotPhase && G.swung && !G.leaveIntent && G.swingAt) {
+    const swingClock = G.phase === 'replay' ? G.replayStart : G.swingAt;
+    const swingDur = G.phase === 'replay' ? 900 : 420;
+    swing = clamp((now - swingClock) / swingDur, 0, 1);
     swinging = true;
   }
   // striker leaves the crease when a run is taken
@@ -1962,10 +1977,15 @@ function drawUI(now) {
     ctx.fillText(isLine ? 'LINE — tap / ENTER to lock' : 'LENGTH — tap / ENTER to lock', W / 2, y - 12);
     if (!isLine) {
       ctx.font = '700 12px system-ui'; ctx.fillStyle = '#8fa3b8';
-      ctx.fillText('SHORT', x0 + 40, y + h + 18);
-      ctx.fillText('GOOD', x0 + (x1 - x0) * 0.55, y + h + 18);
-      ctx.fillText('YORKER', x1 - 46, y + h + 18);
-      const zt = 0.32 + G.meterZone * 0.66;
+      if (G.plan === 'bouncer') {
+        ctx.fillText('BOUNCER', x0 + 40, y + h + 18);
+      } else {
+        ctx.fillText('BOUNCER', x0 + 8, y + h + 18);
+        ctx.fillText('SHORT', x0 + 110, y + h + 18);
+        ctx.fillText('GOOD', x0 + (x1 - x0) * 0.55, y + h + 18);
+        ctx.fillText('YORKER', x1 - 46, y + h + 18);
+      }
+      const zt = lengthFromMeter(G.meterZone);
       ctx.fillStyle = '#d7fe43';
       ctx.fillText(LEN_LABEL[lenClass(zt)] || '', x0 + G.meterZone * (x1 - x0), y + h + 34);
     }
@@ -2062,16 +2082,19 @@ function showResult() {
   let title, sub;
   const humanTotal = inn1.humanBats ? total1 : t2;
   const aiTotal = inn1.humanBats ? t2 : total1;
+  const wicketsInHand = (inn) => Math.max(0, inn.roster.length - 1 - inn.wkts);
   if (humanTotal > aiTotal) {
     const byWkts = !inn1.humanBats; // chased
     title = 'YOU WIN!';
     sub = byWkts
-      ? `${S.human.name} chased it down with ${10 - inn2.wkts} wickets in hand.`
+      ? `${S.human.name} chased it down with ${wicketsInHand(inn2)} wickets in hand.`
       : `${S.human.name} defended ${total1} — won by ${total1 - t2} runs.`;
     sfx.win();
   } else if (humanTotal < aiTotal) {
     title = 'YOU LOSE';
-    sub = `${S.ai.name} win by ${10 - inn2.wkts} wickets.`;
+    sub = inn1.humanBats
+      ? `${S.ai.name} win by ${wicketsInHand(inn2)} wickets.`
+      : `${S.ai.name} defended ${total1} — won by ${aiTotal - humanTotal} runs.`;
     sfx.lose();
   } else {
     title = 'TIE!';
@@ -2134,59 +2157,44 @@ function startTournament() {
   // seed 1v8, 2v7, 3v6, 4v5 by strength
   const byStr = [...field].sort((a, b) => b.strength - a.strength);
   const pairs = [[byStr[0], byStr[7]], [byStr[1], byStr[6]], [byStr[2], byStr[5]], [byStr[3], byStr[4]]];
-  const sf = pairs.map(([a, b], i) => ({ a, b, played: false, winner: null, human: a === S.human || b === S.human }));
+  const qf = pairs.map(([a, b]) => ({ a, b, played: false, winner: null, human: a === S.human || b === S.human }));
   TOUR.state = {
     stage: 0,
-    sf,
+    qf,
+    sf: null,
     final: null,
-    humanIdx: sf.findIndex(m => m.human),
+    humanIdx: qf.findIndex(m => m.human),
     done: false,
   };
   renderTournament();
   showScreen('screen-tournament');
 }
+function bracketMatchHTML(m, live) {
+  if (!m) return '<div class="bracket-match"><div class="bm-team"><span style="color:var(--dim)">TBD</span></div><div class="bm-team"><span style="color:var(--dim)">TBD</span></div></div>';
+  return `<div class="bracket-match${m.played ? ' done' : live ? ' live' : ''}">
+      <div class="bm-team ${m.played && m.winner === m.a ? 'winner' : m.played ? 'loser' : ''}"><span>${m.a.name}</span>${m.played ? `<span class="bm-score">${m.a === m.winner ? 'W' : 'L'}</span>` : ''}</div>
+      <div class="bm-team ${m.played && m.winner === m.b ? 'winner' : m.played ? 'loser' : ''}"><span>${m.b.name}</span>${m.played ? `<span class="bm-score">${m.b === m.winner ? 'W' : 'L'}</span>` : ''}</div>
+    </div>`;
+}
 function renderTournament() {
   const st = TOUR.state;
-  const names = ['Semifinal', 'Final', 'Champion'];
+  const names = ['Quarter-final', 'Semifinal', 'Final', 'Champion'];
   $('#tour-title').textContent = 'Cup — ' + (st.done ? 'Complete' : names[st.stage]);
-  $('#tour-round').textContent = st.done ? '' : `${st.stage === 0 ? 'Semifinals' : 'Final'}`;
+  $('#tour-round').textContent = st.done ? '' : (st.stage === 2 ? 'Final' : names[st.stage] + 's');
   const box = $('#bracket');
   box.innerHTML = '';
-  // column 1: semis
-  const col1 = document.createElement('div');
-  col1.className = 'bracket-col';
-  col1.innerHTML = '<h4>Semifinal</h4>';
-  st.sf.forEach((m, i) => {
-    const d = document.createElement('div');
-    d.className = 'bracket-match' + (m.played ? ' done' : (i === st.humanIdx && !m.played ? ' live' : ''));
-    d.innerHTML = `<div class="bm-team ${m.played && m.winner === m.a ? 'winner' : m.played ? 'loser' : ''}"><span>${m.a.name}</span>${m.played ? `<span class="bm-score">${m.a === m.winner ? 'W' : 'L'}</span>` : ''}</div>
-      <div class="bm-team ${m.played && m.winner === m.b ? 'winner' : m.played ? 'loser' : ''}"><span>${m.b.name}</span>${m.played ? `<span class="bm-score">${m.b === m.winner ? 'W' : 'L'}</span>` : ''}</div>`;
-    col1.appendChild(d);
-  });
-  box.appendChild(col1);
-  // column 2: final
-  const col2 = document.createElement('div');
-  col2.className = 'bracket-col';
-  col2.innerHTML = '<h4>Final</h4>';
-  const fd = document.createElement('div');
-  const fin = st.final;
-  fd.className = 'bracket-match' + (fin && fin.played ? ' done' : fin && fin.human ? ' live' : '');
-  fd.innerHTML = fin
-    ? `<div class="bm-team ${fin.played && fin.winner === fin.a ? 'winner' : fin.played ? 'loser' : ''}"><span>${fin.a.name}</span>${fin.played ? `<span class="bm-score">${fin.a === fin.winner ? 'W' : 'L'}</span>` : ''}</div>
-       <div class="bm-team ${fin.played && fin.winner === fin.b ? 'winner' : fin.played ? 'loser' : ''}"><span>${fin.b.name}</span>${fin.played ? `<span class="bm-score">${fin.b === fin.winner ? 'W' : 'L'}</span>` : ''}</div>`
-    : '<div class="bm-team"><span style="color:var(--dim)">TBD</span></div><div class="bm-team"><span style="color:var(--dim)">TBD</span></div>';
-  col2.appendChild(fd);
-  box.appendChild(col2);
-  // column 3: champion
-  const col3 = document.createElement('div');
-  col3.className = 'bracket-col';
-  col3.innerHTML = '<h4>Champion</h4>';
-  const cd = document.createElement('div');
-  cd.className = 'bracket-match' + (st.done ? ' done' : '');
-  cd.innerHTML = `<div class="bm-team"><span style="color:${st.done ? 'var(--gold)' : 'var(--dim)'}">${st.done ? '🏆 ' + st.champion.name : '—'}</span></div>`;
-  col3.appendChild(cd);
-  box.appendChild(col3);
-  // next-match footer
+  const addCol = (title, html) => {
+    const col = document.createElement('div');
+    col.className = 'bracket-col';
+    col.innerHTML = `<h4>${title}</h4>` + html;
+    box.appendChild(col);
+  };
+  addCol('Quarter-final', st.qf.map((m, i) => bracketMatchHTML(m, st.stage === 0 && i === st.humanIdx && !m.played)).join(''));
+  addCol('Semifinal', st.sf
+    ? st.sf.map((m, i) => bracketMatchHTML(m, st.stage === 1 && i === st.humanIdx && !m.played)).join('')
+    : bracketMatchHTML(null) + bracketMatchHTML(null));
+  addCol('Final', bracketMatchHTML(st.final, st.stage === 2 && st.final && st.final.human && !st.final.played));
+  addCol('Champion', `<div class="bracket-match${st.done ? ' done' : ''}"><div class="bm-team"><span style="color:${st.done ? 'var(--gold)' : 'var(--dim)'}">${st.done ? '🏆 ' + st.champion.name : '—'}</span></div></div>`);
   const next = $('#tour-next');
   const btn = $('#btn-play-next');
   if (st.done) {
@@ -2194,25 +2202,27 @@ function renderTournament() {
     btn.textContent = 'Back to menu';
     btn.onclick = () => { sfx.tap(); showScreen('screen-menu'); };
     btn.disabled = false;
-  } else if (st.stage === 0) {
-    const m = st.sf[st.humanIdx];
-    next.innerHTML = `Your semifinal: <b>${m.a.name}</b> vs <b>${m.b.name}</b>`;
-    btn.textContent = 'Play semifinal';
-    btn.disabled = false;
-    btn.onclick = () => { sfx.tap(); playTournamentMatch(st.humanIdx); };
-  } else {
-    const m = st.final;
-    next.innerHTML = `The final: <b>${m.a.name}</b> vs <b>${m.b.name}</b>`;
-    btn.textContent = m.human ? 'Play the final' : 'Simulate to the final';
-    btn.disabled = false;
-    btn.onclick = () => { sfx.tap(); playTournamentMatch(-1); };
+    return;
   }
+  const round = st.stage === 0 ? st.qf : st.stage === 1 ? st.sf : [st.final];
+  const humanMatch = round.find(m => m && m.human && !m.played);
+  if (humanMatch) {
+    const label = names[st.stage].toLowerCase();
+    next.innerHTML = `Your ${label}: <b>${humanMatch.a.name}</b> vs <b>${humanMatch.b.name}</b>`;
+    btn.textContent = 'Play ' + label;
+    btn.onclick = () => { sfx.tap(); playTournamentMatch(); };
+  } else {
+    next.innerHTML = `You are out. Simulate the rest of the ${names[st.stage].toLowerCase()}s.`;
+    btn.textContent = 'Simulate round';
+    btn.onclick = () => { sfx.tap(); advanceTournament(); };
+  }
+  btn.disabled = false;
 }
-function playTournamentMatch(humanIdx) {
+function playTournamentMatch() {
   const st = TOUR.state;
-  let match;
-  if (st.stage === 0) match = st.sf[humanIdx];
-  else match = st.final;
+  const round = st.stage === 0 ? st.qf : st.stage === 1 ? st.sf : [st.final];
+  const match = round.find(m => m && m.human && !m.played);
+  if (!match) { advanceTournament(); return; }
   const humanIsIn = match.human;
   if (humanIsIn) {
     // play it for real
@@ -2231,32 +2241,45 @@ function playTournamentMatch(humanIdx) {
         advanceTournament();
       },
     };
-  } else {
-    // AI vs AI: simulate instantly
-    const r = simMatch(match.a, match.b);
-    match.played = true;
-    match.winner = r.winner;
-    advanceTournament();
   }
 }
 function advanceTournament() {
   const st = TOUR.state;
+  const playRest = (matches) => matches.forEach(m => {
+    if (!m.played) {
+      const r = simMatch(m.a, m.b);
+      m.played = true; m.winner = r.winner;
+    }
+  });
   if (st.stage === 0) {
-    // all semis must be played; simulate the rest
-    st.sf.forEach((m, i) => {
-      if (!m.played) {
-        const r = simMatch(m.a, m.b);
-        m.played = true; m.winner = r.winner;
-      }
-    });
+    playRest(st.qf);
+    const winners = st.qf.map(m => m.winner);
+    st.sf = [
+      { a: winners[0], b: winners[1], played: false, winner: null, human: winners[0] === S.human || winners[1] === S.human },
+      { a: winners[2], b: winners[3], played: false, winner: null, human: winners[2] === S.human || winners[3] === S.human },
+    ];
+    st.humanIdx = st.sf.findIndex(m => m.human);
+    st.stage = 1;
+    renderTournament();
+    if (st.humanIdx >= 0) {
+      const m = st.sf[st.humanIdx];
+      toast('You reached the semifinal!', `Against ${m.a === S.human ? m.b.name : m.a.name}`);
+    }
+  } else if (st.stage === 1) {
+    playRest(st.sf);
     const winners = st.sf.map(m => m.winner);
     st.final = { a: winners[0], b: winners[1], played: false, winner: null, human: winners[0] === S.human || winners[1] === S.human };
-    st.stage = 1;
+    st.stage = 2;
     renderTournament();
     if (st.final.human) {
       toast('You reached the final!', `Against ${st.final.a === S.human ? st.final.b.name : st.final.a.name}`);
     }
-  } else if (st.stage === 1) {
+  } else if (st.stage === 2) {
+    if (!st.final.played) {
+      const r = simMatch(st.final.a, st.final.b);
+      st.final.played = true;
+      st.final.winner = r.winner;
+    }
     st.champion = st.final.winner || (st.final.a === S.human ? S.human : st.final.b);
     st.done = true;
     if (st.champion === S.human) {
@@ -2779,7 +2802,7 @@ document.addEventListener('keydown', e => {
   if (!$('#screen-game').classList.contains('active')) return;
   if (e.code === 'Space' || e.code === 'Enter') primaryAction(now);
   else if (e.code === 'KeyQ') humanLeave(now);
-  else if (/^Digit[1-7]$/.test(e.code) && G && G.innings && G.innings.humanBats) {
+  else if (/^Digit[1-8]$/.test(e.code) && G && G.innings && G.innings.humanBats) {
     const i = +e.code.slice(5) - 1;
     if (SHOTS[i]) { G.shot = SHOTS[i].id; sfx.tap(); buildChips(); }
   }
