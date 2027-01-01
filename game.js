@@ -821,7 +821,7 @@ function applyOutcome(out, now) {
     });
     if (best) {
       dist = Math.max(60, (best.x - PITCH_X) * dirX + (best.y - 8) * dirY);
-      endPt = { x: best.x, y: best.y };
+      endPt = { x: best.x - PITCH_X, y: best.y };
       best.tx = best.x; best.ty = best.y;
     }
   } else if (out.kind === 'wicket' || out.kind === 'drop' || out.kind === 'survived') {
@@ -833,8 +833,8 @@ function applyOutcome(out, now) {
       let best = null, bd = 1e9;
       const wantFar = !/behind|keeper|slip/i.test(out.text);
       G.fielders.forEach(f => { const d = (f.x - PITCH_X) ** 2 + (f.y - 200) ** 2; if (d < bd) { bd = d; best = f; } });
-      if (best && !/behind|keeper|slip/i.test(out.text)) endPt = { x: best.x, y: best.y };
-      else endPt = { x: KEEPER_POS.x - PITCH_X, y: KEEPER_POS.y + 8 }; // behind the stumps
+      if (best && !/behind|keeper|slip/i.test(out.text)) endPt = { x: best.x - PITCH_X, y: best.y };
+      else endPt = { x: KEEPER_POS.x, y: KEEPER_POS.y + 8 }; // behind the stumps
     } else {
       endPt = { x: 0, y: STUMP_BAT_Y + 4 }; // bowled — the ball hits the stumps
     }
