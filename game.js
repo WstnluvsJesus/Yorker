@@ -1003,6 +1003,7 @@ function afterOutcome(now) {
       pushComm(`Required ${need} off ${ballsLeft}.`);
     }
   }
+  G.swung = false; G.swingAt = 0;
   G.phase = 'idle';
   G.deadline = now + 650;
 }
@@ -1014,6 +1015,7 @@ function finishReplay(now) {
     const ballsLeft = S.overs * 6 - inn.legal;
     if (ballsLeft > 0 && need <= ballsLeft * 18 && Math.random() < 0.5) pushComm(`Required ${need} off ${ballsLeft}.`);
   }
+  G.swung = false; G.swingAt = 0;
   G.phase = 'idle';
   G.deadline = now + 400;
 }
@@ -1039,6 +1041,7 @@ function inningsBreak() {
         inn2.bowlerStats[inn2.bowler.name] = { balls: 0, runs: 0, wkt: 0 };
         G.inningsOver = false; G.endKind = null;
         pushComm(inn2.humanBats ? `Chase on! ${inn2.target} to win from ${S.overs} overs.` : `Defend ${inn2.target - 1}. You have the ball.`);
+        G.swung = false; G.swingAt = 0;
         G.phase = 'idle';
         G.deadline = performance.now() + 900;
         updateHUD(); buildChips();
@@ -1712,11 +1715,13 @@ function drawScene3DPlayers(scene, now) {
   const nsRun = G.phase === 'result' && G.ballAnim && G.ballAnim.kind === 'runs';
   const nsOff = nsRun ? Math.min(30, (now - G.ballAnim.t0) * 0.03) : 0;
   items.push({ d: depthOf(22, 160 - nsOff), fn: () => drawFig3D(P, 22, 160 - nsOff, batColor, 7, false, { phase: nsRun ? now * 0.02 : now * 0.004, running: nsRun }) });
-  // striker: swings the bat during the result phase (or while ball is in flight after a swing)
+  // striker: live swing from the button press; replay restarts that stroke from the replay clock
   let swing = 0, swinging = false;
-  if (G.swung && !G.leaveIntent && G.swingAt) {
-    // One swing from the button press through the follow-through, including the replay.
-    swing = clamp((now - G.swingAt) / 420, 0, 1);
+  const shotPhase = G.phase === 'flight' || G.phase === 'result' || G.phase === 'replay';
+  if (shotPhase && G.swung && !G.leaveIntent && G.swingAt) {
+    const swingClock = G.phase === 'replay' ? G.replayStart : G.swingAt;
+    const swingDur = G.phase === 'replay' ? 900 : 420;
+    swing = clamp((now - swingClock) / swingDur, 0, 1);
     swinging = true;
   }
   // striker leaves the crease when a run is taken
