@@ -574,7 +574,7 @@ function resolveBall(shot, errMs, del, batSkill, isHuman, form) {
 /* ---------------- ball / innings flow ---------------- */
 function startBall(now) {
   const inn = G.innings;
-  G.swung = false; G.swingErr = null; G.leaveIntent = false;
+  G.swung = false; G.swingErr = null; G.swingAt = 0; G.leaveIntent = false;
   G.aiSwingAt = null; G.aiTempo = null; G.ballAnim = null; G.stumpsBroken = false;
   // the AI captain re-sets the field at the start of each over
   if (inn.humanBats && inn.legal % 6 === 0) {
@@ -663,6 +663,7 @@ function humanSwing(now) {
   if (!G || G.phase !== 'flight' || G.swung) return;
   ensureAudio();
   G.swung = true;
+  G.swingAt = now;
   G.swingErr = now - G.hitTime; // negative = early
   sfx.swing();
 }
@@ -1207,6 +1208,7 @@ function tick(now) {
     case 'flight': {
       if (!G.innings.humanBats && G.aiSwingAt && !G.swung && now >= G.aiSwingAt) {
         G.swung = true; // AI swings (err implied by aiSwingAt - hitTime)
+        G.swingAt = now;
       }
       if (G.swung && now >= G.hitTime + 30) {
         G.lastShot = G.innings.humanBats ? (G.leaveIntent ? 'leave' : G.shot) : G.aiShot;
@@ -1474,6 +1476,7 @@ function drawFig3D(P, wx, wy, color, r, isBatter, opts) {
       x: wx, y: wy, kit: color, isBatter,
       phase: opts.phase || 0,
       swing: opts.swing || 0,
+      swinging: !!opts.swinging,
       running: opts.running,
       crouch: opts.crouch,
     });
@@ -1711,20 +1714,15 @@ function drawScene3DPlayers(scene, now) {
   items.push({ d: depthOf(22, 160 - nsOff), fn: () => drawFig3D(P, 22, 160 - nsOff, batColor, 7, false, { phase: nsRun ? now * 0.02 : now * 0.004, running: nsRun }) });
   // striker: swings the bat during the result phase (or while ball is in flight after a swing)
   let swing = 0, swinging = false;
-  if (G.phase === 'result' && G.ballAnim) {
-    const t = (now - G.ballAnim.t0) / 380;
-    swing = clamp(t, 0, 1); swinging = t >= 0 && t < 1.6;
-  } else if (G.phase === 'replay' && G.replay) {
-    const t = (now - G.replayStart) / 900;
-    swing = clamp(t, 0, 1); swinging = t >= 0 && t < 1.3;
-  } else if (G.phase === 'flight' && G.swung) {
-    const t = (now - (G.hitTime - 140)) / 260;
-    swing = clamp(t, 0, 1); swinging = true;
+  if (G.swung && !G.leaveIntent && G.swingAt) {
+    // One swing from the button press through the follow-through, including the replay.
+    swing = clamp((now - G.swingAt) / 420, 0, 1);
+    swinging = true;
   }
   // striker leaves the crease when a run is taken
   const stRun = G.phase === 'result' && G.ballAnim && G.ballAnim.kind === 'runs';
   const stOff = stRun ? Math.min(46, (now - G.ballAnim.t0) * 0.05) : 0;
-  items.push({ d: depthOf(0, BAT_Y - stOff), fn: () => drawFig3D(P, 0, BAT_Y - stOff, batColor, 8, true, { swing, phase: stRun ? now * 0.02 : now * 0.004, running: stRun, idle: !swinging && !stRun }) });
+  items.push({ d: depthOf(0, BAT_Y - stOff), fn: () => drawFig3D(P, 0, BAT_Y - stOff, batColor, 8, true, { swing, swinging, phase: stRun ? now * 0.02 : now * 0.004, running: stRun, idle: !swinging && !stRun }) });
   // keeper, slip, umpire
   items.push({ d: depthOf(KEEPER_POS.x, KEEPER_POS.y), fn: () => drawFig3D(P, KEEPER_POS.x, KEEPER_POS.y, keeperColor, 7, false, { phase: now * 0.004, crouch: true }) });
   items.push({ d: depthOf(SLIP_POS.x, SLIP_POS.y), fn: () => drawFig3D(P, SLIP_POS.x, SLIP_POS.y, keeperColor, 6.5, false, { phase: now * 0.0035, crouch: true }) });

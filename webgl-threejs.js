@@ -78,7 +78,7 @@ class ThreeJSRenderer {
     bbox.getSize(batSize);
     const batHeight = Math.max(0.01, batSize.y);
     this.batMaxY = bbox.max.y;
-    this.batScale = 22 / batHeight;
+    this.batScale = 28 / batHeight;
     b.scene.position.set(0, 0, 0);
     this.batProto = b.scene;
 
@@ -104,13 +104,22 @@ class ThreeJSRenderer {
     if (!f) {
       const body = this._cloneFigure();
       const bat = this.batProto.clone(true);
-      bat.traverse(o => { if (o.isMesh) { o.material = o.material.clone(); } });
+      bat.traverse(o => {
+        if (!o.isMesh) return;
+        o.material = o.material.clone();
+        if (o.material.color) o.material.color.set('#f0d7a2');
+        if ('metalness' in o.material) o.material.metalness = 0.02;
+        if ('roughness' in o.material) o.material.roughness = 0.7;
+      });
       bat.visible = false;
+      const batPivot = new THREE.Group();
+      batPivot.visible = false;
+      batPivot.add(bat);
       const group = new THREE.Group();
       group.add(body);
-      group.add(bat);
+      group.add(batPivot);
       this.scene.add(group);
-      f = { group, body, bat };
+      f = { group, body, bat, batPivot };
       this._pool.push(f);
     }
     this._used++;
@@ -188,16 +197,22 @@ class ThreeJSRenderer {
         g.rotation.x = 0;
       }
 
-      // bat for batters
+      // Bat pivots at the hands so a swing sweeps the blade instead of spinning in place.
       const hasBat = !!q.isBatter;
       f.bat.visible = hasBat;
+      f.batPivot.visible = hasBat;
       if (hasBat) {
-        const swing = q.swing || 0;
+        const swing = Math.max(0, Math.min(1, q.swing || 0));
         const bs = this.batScale;
         f.bat.scale.setScalar(bs);
-        // Handle is the top of the model. Park it at the batter's hands.
-        f.bat.position.set(-7, 23 - this.batMaxY * bs, 5);
-        f.bat.rotation.set(0.3 - swing * 2.4, 0.25, -0.35); // raised behind -> through the line
+        f.bat.position.set(0, -this.batMaxY * bs, 0);
+        f.bat.rotation.set(0, 0, 0);
+        f.batPivot.position.set(-4.5, 25.2, 2.5);
+        // swing 0 is the backlift; swing 1 is the follow-through through the line.
+        const lift = q.swinging ? -2.15 : 0.42;
+        const through = 1.25;
+        const arc = q.swinging ? lift + swing * (through - lift) : lift;
+        f.batPivot.rotation.set(arc, 0.2, -0.28);
       }
 
       this._applyKit(f.body, q.kit);
