@@ -3,9 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#07111c">
-<title>YORKER — Free Cricket Game, Play Online</title>
-<meta name="description" content="Play fast, arcade cricket free in your browser. Time your shots, bowl express yorkers, chase totals and lift the trophy. No download, no sign-in.">
+<meta name="theme-color" content="#05080d">
+<title>YORKER Cricket</title>
+<meta name="description" content="Play YORKER Cricket in your browser. Time your shots, bowl express yorkers, chase totals and lift the trophy. No download, no sign-in.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Barlow:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏏</text></svg>">
 </head>
@@ -16,8 +19,10 @@
   <section id="screen-menu" class="screen active">
     <div class="menu-wrap">
       <div class="brand">
+        <p class="eyebrow">Yorker Sports</p>
         <h1 class="logo">YORKER</h1>
-        <p class="tagline">Arcade cricket. Time it. Hit it. Take the wicket.</p>
+        <p class="logo-sub">Cricket</p>
+        <p class="tagline">Night match. Full stadium. Your call at the crease.</p>
       </div>
 
       <div class="menu-options">
@@ -147,18 +152,20 @@
   <!-- ============ GAME ============ -->
   <section id="screen-game" class="screen">
     <div id="game-wrap">
-      <div id="hud-top">
+      <div id="hud-top" class="scorebug">
         <div id="hud-left">
+          <span class="bug-kicker">Live</span>
           <span id="hud-team" class="hud-team">—</span>
           <span id="hud-score" class="hud-score">0/0</span>
-          <span id="hud-overs" class="hud-overs">ov 0.0</span>
+          <span id="hud-overs" class="hud-overs">0.0</span>
+          <span id="hud-rr" class="hud-rr">RR 0.00</span>
         </div>
         <div id="hud-right">
           <span id="hud-need" class="hud-need"></span>
-          <button id="btn-cam" class="btn btn-mini" title="Camera">🎥</button>
-          <button id="btn-drs" class="btn btn-mini" title="DRS review (1 per innings)">📺 DRS</button>
-          <button id="btn-sound" class="btn btn-mini" title="Sound">🔊</button>
-          <button id="btn-quit" class="btn btn-mini" title="Quit to menu">✕</button>
+          <button id="btn-cam" class="btn btn-mini" title="Camera">Cam</button>
+          <button id="btn-drs" class="btn btn-mini" title="DRS review (1 per innings)">DRS</button>
+          <button id="btn-sound" class="btn btn-mini" title="Sound">Sound</button>
+          <button id="btn-quit" class="btn btn-mini" title="Quit to menu">Quit</button>
         </div>
       </div>
 
@@ -207,6 +214,7 @@
   <!-- ============ RESULT ============ -->
   <section id="screen-result" class="screen">
     <div class="result-wrap">
+      <p class="eyebrow">Full time</p>
       <h2 id="result-title">—</h2>
       <p id="result-sub" class="tagline"></p>
       <div id="scorecard"></div>
@@ -240,7 +248,7 @@
         <h3>DRS</h3>
         <p>When you are out (or bowled) you can challenge with <b>📺 DRS</b> — one per innings, as the batter. Marginal calls get reversed; if you lose your review you stay out. The AI uses DRS too, so pick your moments.</p>
         <h3>Tournament &amp; Season</h3>
-        <p><b>Tournament</b> is an eight-team knockout: semifinal, final, trophy. Win it to add to your trophy case. <b>Season</b> is a seven-week league against all seven rivals — every week is a real match you play, and the standings table tracks points, NRR and your run/wicket leadboards.</p>
+        <p><b>Tournament</b> is an eight-team knockout: quarter-final, semi-final, final, trophy. Win it to add to your trophy case. <b>Season</b> is a seven-week league against all seven rivals — every week is a real match you play, and the standings table tracks points, NRR and your run/wicket leadboards.</p>
         <h3>Winning</h3>
         <p>Two innings, highest total wins. Chasing? The needed rate is always on screen. Wickets, overs, everything else — honest cricket, arcade speed.</p>
       </div>

@@ -1065,7 +1065,12 @@ function updateHUD() {
   const inn = G.innings;
   $('#hud-team').textContent = (inn.humanBats ? 'YOU ' : '') + inn.bat.short;
   $('#hud-score').textContent = `${inn.runs}/${inn.wkts}`;
-  $('#hud-overs').textContent = `ov ${(Math.floor(inn.legal / 6))}.${inn.legal % 6} / ${S.overs}`;
+  $('#hud-overs').textContent = `${(Math.floor(inn.legal / 6))}.${inn.legal % 6} / ${S.overs}`;
+  const rr = $('#hud-rr');
+  if (rr) {
+    const bowled = inn.legal / 6;
+    rr.textContent = 'RR ' + (bowled > 0 ? (inn.runs / bowled).toFixed(2) : '0.00');
+  }
   if (inn.target) {
     const need = inn.target - inn.runs;
     const ballsLeft = S.overs * 6 - inn.legal;
@@ -1803,12 +1808,44 @@ function draw(now) {
   drawParticles();
 }
 function drawField() {
-  // grass
-  const g = ctx.createRadialGradient(W / 2, H / 2, 60, W / 2, H / 2, 520);
-  g.addColorStop(0, '#12522e'); g.addColorStop(1, '#0a2c1a');
-  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // night stadium: stands, crowd, then the playing surface
+  ctx.fillStyle = '#070b10';
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#151c26';
+  ctx.beginPath(); ctx.ellipse(W / 2, H / 2, 478, 298, 0, 0, Math.PI * 2); ctx.fill();
+  for (let i = 0; i < 220; i++) {
+    const a = i * 2.399963;
+    const ring = 0.9 + (i % 5) * 0.018;
+    const x = W / 2 + Math.cos(a) * 452 * ring;
+    const y = H / 2 + Math.sin(a) * 278 * ring;
+    ctx.fillStyle = i % 7 === 0 ? 'rgba(232,196,96,.55)' : i % 3 === 0 ? 'rgba(210,220,230,.28)' : 'rgba(120,140,160,.22)';
+    ctx.fillRect(x, y, 2, 2);
+  }
+  const g = ctx.createRadialGradient(W / 2, H / 2, 40, W / 2, H / 2, 500);
+  g.addColorStop(0, '#1d7a42'); g.addColorStop(0.72, '#146334'); g.addColorStop(1, '#0d4526');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.ellipse(W / 2, H / 2, 452, 278, 0, 0, Math.PI * 2); ctx.fill();
+  // mown bands
+  ctx.save();
+  ctx.beginPath(); ctx.ellipse(W / 2, H / 2, 452, 278, 0, 0, Math.PI * 2); ctx.clip();
+  for (let y = 20; y < H; y += 28) {
+    ctx.fillStyle = ((y / 28) | 0) % 2 ? 'rgba(255,255,255,.035)' : 'rgba(0,0,0,.05)';
+    ctx.fillRect(0, y, W, 14);
+  }
+  ctx.restore();
+  // floodlight wash
+  const fl = ctx.createRadialGradient(80, 20, 10, 80, 40, 280);
+  fl.addColorStop(0, 'rgba(255,244,210,.16)'); fl.addColorStop(1, 'rgba(255,244,210,0)');
+  ctx.fillStyle = fl; ctx.fillRect(0, 0, W, H);
+  const fr = ctx.createRadialGradient(W - 80, 20, 10, W - 80, 40, 280);
+  fr.addColorStop(0, 'rgba(255,244,210,.16)'); fr.addColorStop(1, 'rgba(255,244,210,0)');
+  ctx.fillStyle = fr; ctx.fillRect(0, 0, W, H);
+  // sight screens
+  ctx.fillStyle = '#f4f1e8';
+  ctx.fillRect(PITCH_X - 28, 8, 56, 16);
+  ctx.fillRect(PITCH_X - 28, H - 24, 56, 16);
   // boundary rope
-  ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.lineWidth = 3;
+  ctx.strokeStyle = '#f3efe4'; ctx.lineWidth = 4;
   ctx.beginPath(); ctx.ellipse(W / 2, H / 2, 452, 278, 0, 0, Math.PI * 2); ctx.stroke();
   // 30-yard circle
   ctx.strokeStyle = 'rgba(255,255,255,.28)'; ctx.lineWidth = 2; ctx.setLineDash([8, 8]);
@@ -2810,7 +2847,7 @@ document.addEventListener('keydown', e => {
 canvas.addEventListener('pointerdown', e => { e.preventDefault(); primaryAction(performance.now()); });
 $on('#btn-swing', 'click', () => primaryAction(performance.now()));
 $on('#btn-leave', 'click', () => { ensureAudio(); humanLeave(performance.now()); });
-$on('#btn-sound', 'click', () => { soundOn = !soundOn; $('#btn-sound').textContent = soundOn ? '🔊' : '🔇'; if (soundOn) { ensureAudio(); sfx.tap(); } });
+$on('#btn-sound', 'click', () => { soundOn = !soundOn; $('#btn-sound').textContent = soundOn ? 'Sound' : 'Muted'; if (soundOn) { ensureAudio(); sfx.tap(); } });
 $on('#btn-quit', 'click', () => {
   if (!G) return;
   G.paused = true;
@@ -2844,7 +2881,7 @@ $on('#btn-online-join', 'click', () => { ensureAudio(); sfx.tap(); onlineJoin();
 $on('#btn-cam', 'click', () => {
   ensureAudio(); sfx.tap();
   S.camera = S.camera === '3d' ? 'top' : '3d';
-  $('#btn-cam').textContent = S.camera === '3d' ? '🎥 3D' : '🎥';
+  $('#btn-cam').textContent = S.camera === '3d' ? '3D' : 'Cam';
   toast('Camera', S.camera === '3d' ? 'Broadcast 3D camera' : 'Top-down camera');
 });
 $on('#btn-season', 'click', () => {
@@ -2889,7 +2926,8 @@ function renderTeamGrid() {
     const mine = S.human === t, theirs = S.ai === t;
     if (mine) c.classList.add('picked');
     if (theirs) c.style.borderColor = t.color;
-    c.innerHTML = `<div class="t-name" style="color:${mine ? 'var(--lime)' : theirs ? t.color : ''}">${t.name}</div>
+    c.innerHTML = `<span class="t-kit" style="background:${t.kit || t.color}"></span>
+      <div class="t-name">${t.name}</div>
       <div class="t-info">${t.city} · ${t.short}</div>
       <div class="t-str">${'★'.repeat(t.strength)}${'☆'.repeat(5 - t.strength)} <span class="t-div">${divisionOf(t).short}</span></div>`;
     c.onclick = () => { ensureAudio(); sfx.tap(); pickTeam(t); };
